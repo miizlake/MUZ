@@ -18,10 +18,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install Node.js dependencies
-        run: |
-          npm install --no-audit --no-fund
-          test -f package-lock.json
+      - name: Install registry dependencies
+        run: npm install --prefix registry-server --no-audit --no-fund
 
       - name: Build & test (Make)
         run: make -j4 all native native-examples test
