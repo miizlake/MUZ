@@ -1,3 +1,4 @@
+
 name: MUZ 0.9.4 Cross-Platform CI
 
 on:
@@ -12,21 +13,32 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Install Node.js dependencies
+        run: |
+          npm install --no-audit --no-fund
+          test -f package-lock.json
+
       - name: Build & test (Make)
         run: make -j4 all native native-examples test
+
       - name: Build & test (CMake + CTest)
         run: |
           rm -rf build-cmake
           cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
           cmake --build build-cmake -j4
           ctest --test-dir build-cmake --output-on-failure
+
       - name: ASan + LSan
         run: make -j4 asan
+
       - name: UBSan
         run: make -j1 ubsan
+
       - name: Self-host bootstrap fixpoint
         run: |
           rm -rf build/selfhost
@@ -34,11 +46,13 @@ jobs:
           ./build/muz selfhost bootstrap
           ./build/muz selfhost test --stage stage2
           ./build/muz selfhost test --stage stage3
+
       - name: Genuine WebAssembly compile & WASI execute
         run: |
           ./build/muz wasm compile examples/phase9/wasm_demo.muz -o build/wasm_demo.wasm --wasi
           ./build/muz wasm validate build/wasm_demo.wasm
           ./build/muz wasm run build/wasm_demo.wasm
+
       - name: Hosted registry HTTP integration & security tests
         run: node --experimental-strip-types scripts/test_hosted_registry.mjs
 
@@ -47,16 +61,21 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
       - name: Build & test (Make)
         run: make -j4 all native native-examples test
+
       - name: Build & test (CMake + CTest)
         run: |
+          rm -rf build-cmake
           cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
           cmake --build build-cmake -j4
           ctest --test-dir build-cmake --output-on-failure
+
       - name: Genuine WebAssembly test
         run: |
           ./build/muz wasm compile examples/phase9/wasm_demo.muz -o build/wasm_demo.wasm --wasi
@@ -75,9 +94,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
       - name: Configure, build & test
         run: ARCH=${{ matrix.arch }} ./scripts/build_macos.sh
 
@@ -86,15 +107,20 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
       - name: Configure
         run: cmake -S . -B build-win -DCMAKE_BUILD_TYPE=Release
+
       - name: Build
         run: cmake --build build-win --config Release
+
       - name: Run all 138 tests (CTest)
         run: ctest --test-dir build-win -C Release --output-on-failure
+
       - name: Verify CLI, bytecode, packaging, WASM & standalone launcher (MSVC)
         shell: pwsh
         run: |
@@ -122,14 +148,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
       - name: Install MinGW-w64 & Wine64
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 wine64
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64-posix wine64
+
       - name: Cross-compile standalone Windows binaries
         run: ARCH=x86_64 BUILD_DIR=build-windows-x86_64 ./scripts/build_windows_mingw.sh
+
       - name: Inspect PE exports & DLL imports
         run: |
           x86_64-w64-mingw32-objdump -p build-windows-x86_64/muz.exe | grep "DLL Name:"
           x86_64-w64-mingw32-objdump -p build-windows-x86_64/examples/phase9/ffi_plugin.dll | grep -A 25 "Export Table"
+
       - name: Execute muz.exe, muz_tests.exe & C embedding test under Wine64
         run: |
           WINE_BIN="$(command -v wine64 || echo /usr/lib/wine/wine64)"
@@ -144,8 +174,10 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+
       - name: Configure ARM64
         run: cmake -S . -B build-win-arm64 -A ARM64 -DCMAKE_BUILD_TYPE=Release
+
       - name: Build ARM64
         run: cmake --build build-win-arm64 --config Release
 
@@ -154,11 +186,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
           ndk-version: r26d
+
       - name: Cross-compile ARM64
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -170,11 +204,14 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: latest
+
       - name: Build with Emscripten
         run: ./scripts/build_wasm_emscripten.sh
+
       - name: Smoke test Emscripten binary
         run: node -e "const fs=require('fs'); console.log('Artifacts:', fs.readdirSync('build-wasm-emscripten').filter(f => f.startsWith('muz')))"
 
@@ -184,11 +221,13 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+
       - name: Download WASI SDK
         run: |
           curl -sSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz -o /tmp/wasi-sdk.tar.gz
           mkdir -p /tmp/wasi-sdk
           tar -xzf /tmp/wasi-sdk.tar.gz -C /tmp/wasi-sdk --strip-components=1
+
       - name: Build with WASI SDK
         env:
           WASI_SDK_PATH: /tmp/wasi-sdk
