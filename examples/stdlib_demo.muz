@@ -1,0 +1,27 @@
+// Standard library showcase in MUZ 0.1.0
+
+let raw = "  MUZ Language 0.1.0  "
+let clean = trim(raw)
+say("Trimmed: '" + clean + "'")
+say("Upper:   '" + upper(clean) + "'")
+say("Lower:   '" + lower(clean) + "'")
+
+let parts = split(clean, " ")
+say("Parts:   " + parts)
+say("Contains '0.1.0': " + contains(clean, "0.1.0"))
+
+// Math functions
+const PI = 3.14159265
+let radius = 5.0
+let area = PI * pow(radius, 2)
+say("Circle area (r=5): " + area)
+say("sqrt(144) = " + sqrt(144))
+say("min/max: " + min(42, 7, 19) + " / " + max(42, 7, 19))
+say("floor/ceil/round of 3.6: " + floor(3.6) + ", " + ceil(3.6) + ", " + round(3.6))
+
+// Type inspection and conversion
+let n = to_int("256")
+let f = to_float("12.5")
+say("Types: " + type(n) + ", " + type(f) + ", " + type(parts) + ", " + type(null))
+assert(n + f == 268.5, "Numeric conversion check")
+say("Assertions passed!")

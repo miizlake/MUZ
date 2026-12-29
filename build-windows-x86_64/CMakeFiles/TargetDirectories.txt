@@ -1,0 +1,12 @@
+/app/applet/build-windows-x86_64/CMakeFiles/muz_core.dir
+/app/applet/build-windows-x86_64/CMakeFiles/muz_shared.dir
+/app/applet/build-windows-x86_64/CMakeFiles/muz_ffi_plugin.dir
+/app/applet/build-windows-x86_64/CMakeFiles/muz.dir
+/app/applet/build-windows-x86_64/CMakeFiles/muz_tests.dir
+/app/applet/build-windows-x86_64/CMakeFiles/test.dir
+/app/applet/build-windows-x86_64/CMakeFiles/edit_cache.dir
+/app/applet/build-windows-x86_64/CMakeFiles/rebuild_cache.dir
+/app/applet/build-windows-x86_64/CMakeFiles/list_install_components.dir
+/app/applet/build-windows-x86_64/CMakeFiles/install.dir
+/app/applet/build-windows-x86_64/CMakeFiles/install/local.dir
+/app/applet/build-windows-x86_64/CMakeFiles/install/strip.dir

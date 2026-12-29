@@ -1,0 +1,40 @@
+file(REMOVE_RECURSE
+  "CMakeFiles/muz_tests.dir/tests/test_diagnostics.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_diagnostics.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_lexer.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_lexer.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_main.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_main.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_modules.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_modules.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_parser.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_parser.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_phase6.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_phase6.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_phase7.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_phase7.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_phase8.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_phase8.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_phase9.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_phase9.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_phase92.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_phase92.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_semantic.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_semantic.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_stdlib.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_stdlib.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_stdlib_ext.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_stdlib_ext.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_types.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_types.cpp.obj.d"
+  "CMakeFiles/muz_tests.dir/tests/test_vm.cpp.obj"
+  "CMakeFiles/muz_tests.dir/tests/test_vm.cpp.obj.d"
+  "libmuz_tests.dll.a"
+  "muz_tests.exe"
+  "muz_tests.pdb"
+)
+
+# Per-language clean rules from dependency scanning.
+foreach(lang CXX)
+  include(CMakeFiles/muz_tests.dir/cmake_clean_${lang}.cmake OPTIONAL)
+endforeach()

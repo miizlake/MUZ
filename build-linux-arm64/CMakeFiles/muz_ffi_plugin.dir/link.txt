@@ -1,0 +1,1 @@
+/usr/bin/aarch64-linux-gnu-gcc -fPIC -O3 -DNDEBUG -shared -Wl,-soname,ffi_plugin.so -o examples/phase9/ffi_plugin.so CMakeFiles/muz_ffi_plugin.dir/examples/phase9/ffi_plugin.c.o  -Wl,-rpath,/app/applet/build-linux-arm64 libmuz.so.0.9.3 -ldl 

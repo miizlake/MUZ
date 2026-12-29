@@ -1,0 +1,40 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "body": ["/// ${1:Description}", "fn ${2:name}(${3:param}: ${4:int}) -> ${5:int} {", "    $0", "}"],
+    "description": "Typed MUZ function with doc comment"
+  },
+  "Async Function": {
+    "prefix": "afn",
+    "body": ["async fn ${1:name}(${2}) -> ${3:int} {", "    $0", "}"],
+    "description": "Cooperative async MUZ function"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": ["struct ${1:Name} {", "    ${2:field}: ${3:int} = ${4:0}", "", "    fn ${5:method}(self) -> ${6:void} {", "        $0", "    }", "}"],
+    "description": "MUZ struct declaration"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["enum ${1:Name} {", "    ${2:VariantA},", "    ${3:VariantB}", "}"],
+    "description": "MUZ enum declaration"
+  },
+  "Match": {
+    "prefix": "match",
+    "body": ["match ${1:value} {", "    ${2:pattern} => ${3:result},", "    _ => ${4:default}", "}"],
+    "description": "MUZ match expression"
+  },
+  "Test Suite": {
+    "prefix": "suite",
+    "body": [
+      "import { suite, test, assert_eq } from \"std/test\"",
+      "",
+      "suite(\"${1:name}\", fn() {",
+      "    test(\"${2:works}\", fn() {",
+      "        assert_eq(${3:actual}, ${4:expected})",
+      "    })",
+      "})"
+    ],
+    "description": "MUZ native test suite using std/test"
+  }
+}

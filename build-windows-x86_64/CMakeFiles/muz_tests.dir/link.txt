@@ -1,0 +1,3 @@
+/usr/bin/cmake -E rm -f CMakeFiles/muz_tests.dir/objects.a
+/usr/bin/x86_64-w64-mingw32-ar qc CMakeFiles/muz_tests.dir/objects.a @CMakeFiles/muz_tests.dir/objects1
+/usr/bin/x86_64-w64-mingw32-g++ -O3 -DNDEBUG -static -Wl,--whole-archive CMakeFiles/muz_tests.dir/objects.a -Wl,--no-whole-archive -o muz_tests.exe -Wl,--out-implib,libmuz_tests.dll.a -Wl,--major-image-version,0,--minor-image-version,0 @CMakeFiles/muz_tests.dir/linkLibs.rsp

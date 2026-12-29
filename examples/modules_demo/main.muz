@@ -1,0 +1,31 @@
+// MUZ 0.3.0 Multi-File Module & Standard Library Demo
+// Run with:
+//   ./build/muz run examples/modules_demo/main.muz
+// Or with filesystem access enabled to load data/config.json:
+//   ./build/muz run --fs-root examples/modules_demo examples/modules_demo/main.muz
+
+import "./math_utils" as mu
+import { next, current, make_offset_reader } from "./state/counter"
+import "std/json" as json
+import "std/str" as str
+import "std/fs" as fs
+import "std/collections" as col
+
+say(str.format("=== {} ===", mu.MODULE_NAME))
+say("distance(0,0 -> 3,4) = " + to_str(mu.distance(0, 0, 3, 4)))
+say("circle_area(2) rounded = " + to_str(round(mu.circle_area(2) * 100) / 100))
+
+let plus10 = make_offset_reader(10)
+say("counter: " + to_str(next()) + ", " + to_str(next()) + ", current=" + to_str(current()))
+say("closure reader (+10) = " + to_str(plus10()))
+
+let sorted = col.sort([5, 1, 4, 2, 3])
+say("sorted = " + to_str(sorted))
+
+try {
+    let raw = fs.read_text("data/config.json")
+    let cfg = json.parse(raw)
+    say(str.format("loaded config: {} v{}", cfg["app"], cfg["version"]))
+} catch (err) {
+    say("config load skipped (run with --fs-root examples/modules_demo to enable)")
+}

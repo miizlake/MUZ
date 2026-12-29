@@ -1,0 +1,21 @@
+// MUZ 0.1.0 Reference Example
+
+say("Hello from MUZ!")
+
+let name = "Muiz"
+let age = 18
+say("Name: " + name)
+say("Age: " + age)
+
+fn add(a, b) {
+    return a + b
+}
+
+let result = add(10, 20)
+say(result)
+
+if result > 20 {
+    say("Result is greater than 20")
+} else {
+    say("Result is not greater than 20")
+}

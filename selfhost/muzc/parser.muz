@@ -1,0 +1,1127 @@
+// Pure-MUZ Parser module for the self-hosted MUZ compiler
+import "./diagnostics" as diag
+
+fn make_ast_node(kind, line, col) {
+    return {
+        "kind": kind,
+        "line": line,
+        "col": col
+    }
+}
+
+export fn parse_program(tokens, filename, diag_engine) {
+    let pos = 0
+    let n = len(tokens)
+    let allow_struct_init = true
+
+    let peek = null
+    let check = null
+    let check_next = null
+    let advance = null
+    let match_tok = null
+    let consume = null
+    let is_ident_like = null
+    let parse_type = null
+    let parse_expr = null
+    let parse_primary = null
+    let parse_postfix = null
+    let parse_unary = null
+    let parse_factor = null
+    let parse_term = null
+    let parse_range = null
+    let parse_comparison = null
+    let parse_equality = null
+    let parse_and = null
+    let parse_or = null
+    let parse_coalesce = null
+    let parse_assignment = null
+    let parse_params = null
+    let parse_closure = null
+    let parse_match_pattern = null
+    let parse_match_expr = null
+    let parse_block = null
+    let parse_fn_decl = null
+    let parse_import_stmt = null
+    let parse_statement = null
+    let parse_declaration = null
+    let synchronize = null
+
+    peek = fn() {
+        if (pos < n) { return tokens[pos] }
+        return tokens[n - 1]
+    }
+
+    check = fn(kind) {
+        let t = peek()
+        return t["kind"] == kind
+    }
+
+    check_next = fn(kind) {
+        if (pos + 1 < n) { return tokens[pos + 1]["kind"] == kind }
+        return false
+    }
+
+    advance = fn() {
+        let t = peek()
+        if (pos < n - 1) { pos = pos + 1 }
+        return t
+    }
+
+    match_tok = fn(kind) {
+        if (check(kind)) {
+            advance()
+            return true
+        }
+        return false
+    }
+
+    consume = fn(kind, error_msg) {
+        if (check(kind)) {
+            return advance()
+        }
+        let t = peek()
+        diag.diag_error(diag_engine, filename, t["line"], t["col"], error_msg + " (got '" + t["lexeme"] + "')")
+        return t
+    }
+
+    is_ident_like = fn(kind) {
+        return kind == "IDENT" || kind == "MATCH" || kind == "YIELD" ||
+               kind == "ASYNC" || kind == "AWAIT" || kind == "STRUCT" ||
+               kind == "ENUM" || kind == "INTERFACE" || kind == "FROM"
+    }
+
+    synchronize = fn() {
+        while (!check("EOF")) {
+            let k = peek()["kind"]
+            if (k == "SEMICOLON") {
+                advance()
+                return
+            }
+            if (k == "FN" || k == "LET" || k == "CONST" || k == "IF" ||
+                k == "WHILE" || k == "FOR" || k == "RETURN" || k == "TRY" ||
+                k == "STRUCT" || k == "ENUM" || k == "INTERFACE" ||
+                k == "IMPORT" || k == "EXPORT" || k == "PRIVATE") {
+                return
+            }
+            advance()
+        }
+    }
+
+    parse_type = fn() {
+        let parts = []
+        let parse_atom_type = fn() {
+            let t = peek()
+            let text = "any"
+            if (match_tok("LPAREN")) {
+                let inner = []
+                while (!check("RPAREN") && !check("EOF")) {
+                    push(inner, parse_type())
+                    if (!match_tok("COMMA")) { break }
+                }
+                consume("RPAREN", "Expected ')' in type annotation.")
+                text = "(" + join(inner, ", ") + ")"
+            } else if (check("IDENT") || check("NULL")) {
+                let tok = advance()
+                text = tok["lexeme"]
+                if (match_tok("LT")) {
+                    let gargs = []
+                    while (!check("GT") && !check("EOF")) {
+                        push(gargs, parse_type())
+                        if (!match_tok("COMMA")) { break }
+                    }
+                    consume("GT", "Expected '>' in generic type annotation.")
+                    text = text + "<" + join(gargs, ", ") + ">"
+                }
+            } else if (match_tok("FN")) {
+                consume("LPAREN", "Expected '(' in function type.")
+                let fargs = []
+                while (!check("RPAREN") && !check("EOF")) {
+                    push(fargs, parse_type())
+                    if (!match_tok("COMMA")) { break }
+                }
+                consume("RPAREN", "Expected ')' in function type.")
+                let ret = "any"
+                if (match_tok("ARROW")) {
+                    ret = parse_type()
+                }
+                text = "fn(" + join(fargs, ", ") + ") -> " + ret
+            } else {
+                diag.diag_error(diag_engine, filename, t["line"], t["col"], "Expected type name, got '" + t["lexeme"] + "'.")
+                if (!check("EOF")) { advance() }
+            }
+            if (match_tok("QUESTION")) {
+                text = text + "?"
+            }
+            return text
+        }
+        push(parts, parse_atom_type())
+        while (match_tok("PIPE")) {
+            push(parts, parse_atom_type())
+        }
+        return join(parts, " | ")
+    }
+
+    parse_params = fn() {
+        let params = []
+        while (!check("RPAREN") && !check("EOF")) {
+            let is_var = match_tok("ELLIPSIS")
+            let p_tok = consume("IDENT", "Expected parameter name.")
+            let p_ty = null
+            if (match_tok("COLON")) {
+                p_ty = parse_type()
+            }
+            let def_val = null
+            if (!is_var && match_tok("EQUAL")) {
+                def_val = parse_expr()
+            }
+            push(params, {
+                "name": p_tok["lexeme"],
+                "type": p_ty,
+                "default": def_val,
+                "variadic": is_var
+            })
+            if (!match_tok("COMMA")) { break }
+        }
+        return params
+    }
+
+    parse_closure = fn(tok, is_async) {
+        let node = make_ast_node("closure", tok["line"], tok["col"])
+        node["is_async"] = is_async
+        consume("LPAREN", "Expected '(' after 'fn'.")
+        node["params"] = parse_params()
+        consume("RPAREN", "Expected ')' after parameters.")
+        let ret_ty = null
+        if (match_tok("ARROW")) {
+            ret_ty = parse_type()
+        }
+        node["return_type"] = ret_ty
+        node["body"] = parse_block()
+        return node
+    }
+
+    parse_match_pattern = fn() {
+        let t = peek()
+        if (check("IDENT") && t["lexeme"] == "_") {
+            advance()
+            return make_ast_node("pat_wildcard", t["line"], t["col"])
+        }
+        if (match_tok("INT")) {
+            let n_node = make_ast_node("pat_literal", t["line"], t["col"])
+            n_node["value"] = t["val"]
+            return n_node
+        }
+        if (match_tok("FLOAT")) {
+            let n_node = make_ast_node("pat_literal", t["line"], t["col"])
+            n_node["value"] = t["val"]
+            return n_node
+        }
+        if (match_tok("STRING")) {
+            let n_node = make_ast_node("pat_literal", t["line"], t["col"])
+            n_node["value"] = t["val"]
+            return n_node
+        }
+        if (match_tok("TRUE")) {
+            let n_node = make_ast_node("pat_literal", t["line"], t["col"])
+            n_node["value"] = true
+            return n_node
+        }
+        if (match_tok("FALSE")) {
+            let n_node = make_ast_node("pat_literal", t["line"], t["col"])
+            n_node["value"] = false
+            return n_node
+        }
+        if (match_tok("NULL")) {
+            let n_node = make_ast_node("pat_literal", t["line"], t["col"])
+            n_node["value"] = null
+            return n_node
+        }
+        if (check("MINUS") && check_next("INT")) {
+            advance()
+            let num_t = advance()
+            let n_node = make_ast_node("pat_literal", t["line"], t["col"])
+            n_node["value"] = -num_t["val"]
+            return n_node
+        }
+        if (match_tok("IDENT")) {
+            let name = t["lexeme"]
+            if (match_tok("DOT")) {
+                let var_tok = consume("IDENT", "Expected enum variant name.")
+                let e_node = make_ast_node("pat_enum", t["line"], t["col"])
+                e_node["enum_name"] = name
+                e_node["variant_name"] = var_tok["lexeme"]
+                return e_node
+            }
+            if (match_tok("LBRACE")) {
+                let s_fields = []
+                while (!check("RBRACE") && !check("EOF")) {
+                    let fk = consume("IDENT", "Expected field name in struct pattern.")
+                    let fp = null
+                    if (match_tok("COLON")) {
+                        fp = parse_match_pattern()
+                    } else {
+                        fp = make_ast_node("pat_bind", fk["line"], fk["col"])
+                        fp["name"] = fk["lexeme"]
+                    }
+                    push(s_fields, { "name": fk["lexeme"], "pat": fp })
+                    if (!match_tok("COMMA")) { break }
+                }
+                consume("RBRACE", "Expected '}' after struct pattern.")
+                let s_node = make_ast_node("pat_struct", t["line"], t["col"])
+                s_node["struct_name"] = name
+                s_node["fields"] = s_fields
+                return s_node
+            }
+            let b_node = make_ast_node("pat_bind", t["line"], t["col"])
+            b_node["name"] = name
+            return b_node
+        }
+        if (match_tok("LPAREN")) {
+            let elems = []
+            while (!check("RPAREN") && !check("EOF")) {
+                push(elems, parse_match_pattern())
+                if (!match_tok("COMMA")) { break }
+            }
+            consume("RPAREN", "Expected ')' after tuple pattern.")
+            let t_node = make_ast_node("pat_tuple", t["line"], t["col"])
+            t_node["elements"] = elems
+            return t_node
+        }
+        if (match_tok("LBRACKET")) {
+            let elems = []
+            while (!check("RBRACKET") && !check("EOF")) {
+                push(elems, parse_match_pattern())
+                if (!match_tok("COMMA")) { break }
+            }
+            consume("RBRACKET", "Expected ']' after array pattern.")
+            let a_node = make_ast_node("pat_array", t["line"], t["col"])
+            a_node["elements"] = elems
+            return a_node
+        }
+        if (match_tok("LBRACE")) {
+            let d_fields = []
+            while (!check("RBRACE") && !check("EOF")) {
+                let ktok = peek()
+                let kname = ""
+                if (match_tok("STRING")) {
+                    kname = ktok["val"]
+                } else {
+                    kname = consume("IDENT", "Expected key name in dict pattern.")["lexeme"]
+                }
+                let fp = null
+                if (match_tok("COLON")) {
+                    fp = parse_match_pattern()
+                } else {
+                    fp = make_ast_node("pat_bind", ktok["line"], ktok["col"])
+                    fp["name"] = kname
+                }
+                push(d_fields, { "name": kname, "pat": fp })
+                if (!match_tok("COMMA")) { break }
+            }
+            consume("RBRACE", "Expected '}' after dict pattern.")
+            let d_node = make_ast_node("pat_dict", t["line"], t["col"])
+            d_node["fields"] = d_fields
+            return d_node
+        }
+        diag.diag_error(diag_engine, filename, t["line"], t["col"], "Expected match pattern, got '" + t["lexeme"] + "'.")
+        advance()
+        return make_ast_node("pat_wildcard", t["line"], t["col"])
+    }
+
+    parse_match_expr = fn(tok) {
+        let node = make_ast_node("match", tok["line"], tok["col"])
+        let saved = allow_struct_init
+        allow_struct_init = false
+        node["target"] = parse_expr()
+        allow_struct_init = saved
+        consume("LBRACE", "Expected '{' after match target.")
+        let arms = []
+        while (!check("RBRACE") && !check("EOF")) {
+            let pat = parse_match_pattern()
+            let guard = null
+            if (match_tok("IF")) {
+                let s2 = allow_struct_init
+                allow_struct_init = false
+                guard = parse_expr()
+                allow_struct_init = s2
+            }
+            consume("FAT_ARROW", "Expected '=>' after match pattern.")
+            let arm_body = null
+            if (check("LBRACE")) {
+                arm_body = parse_block()
+            } else {
+                arm_body = parse_expr()
+            }
+            match_tok("COMMA")
+            push(arms, { "pattern": pat, "guard": guard, "body": arm_body })
+        }
+        consume("RBRACE", "Expected '}' after match arms.")
+        node["arms"] = arms
+        return node
+    }
+
+    parse_primary = fn() {
+        let t = peek()
+
+        if (match_tok("INT")) {
+            let node = make_ast_node("literal", t["line"], t["col"])
+            node["val_type"] = "int"
+            node["value"] = t["val"]
+            return node
+        }
+        if (match_tok("FLOAT")) {
+            let node = make_ast_node("literal", t["line"], t["col"])
+            node["val_type"] = "float"
+            node["value"] = t["val"]
+            return node
+        }
+        if (match_tok("STRING")) {
+            let node = make_ast_node("literal", t["line"], t["col"])
+            node["val_type"] = "string"
+            node["value"] = t["val"]
+            return node
+        }
+        if (match_tok("TRUE")) {
+            let node = make_ast_node("literal", t["line"], t["col"])
+            node["val_type"] = "bool"
+            node["value"] = true
+            return node
+        }
+        if (match_tok("FALSE")) {
+            let node = make_ast_node("literal", t["line"], t["col"])
+            node["val_type"] = "bool"
+            node["value"] = false
+            return node
+        }
+        if (match_tok("NULL")) {
+            let node = make_ast_node("literal", t["line"], t["col"])
+            node["val_type"] = "null"
+            node["value"] = null
+            return node
+        }
+        if (match_tok("IDENT")) {
+            let id_tok = t
+            if (allow_struct_init && check("LBRACE") && pos + 1 < n) {
+                let next_tok = tokens[pos + 1]
+                if ((next_tok["kind"] == "IDENT" && pos + 2 < n && tokens[pos + 2]["kind"] == "COLON") ||
+                    next_tok["kind"] == "RBRACE") {
+                    advance()
+                    let s_node = make_ast_node("struct_lit", id_tok["line"], id_tok["col"])
+                    s_node["name"] = id_tok["lexeme"]
+                    let fields = []
+                    while (!check("RBRACE") && !check("EOF")) {
+                        let fn_tok = consume("IDENT", "Expected field name in struct literal.")
+                        consume("COLON", "Expected ':' after field name.")
+                        let val_expr = parse_expr()
+                        push(fields, { "name": fn_tok["lexeme"], "val": val_expr })
+                        if (!match_tok("COMMA")) { break }
+                    }
+                    consume("RBRACE", "Expected '}' after struct literal.")
+                    s_node["fields"] = fields
+                    return s_node
+                }
+            }
+            let node = make_ast_node("ident", id_tok["line"], id_tok["col"])
+            node["name"] = id_tok["lexeme"]
+            return node
+        }
+        if (match_tok("LPAREN")) {
+            let start_line = t["line"]
+            let start_col = t["col"]
+            let saved = allow_struct_init
+            allow_struct_init = true
+            if (match_tok("RPAREN")) {
+                allow_struct_init = saved
+                let node = make_ast_node("tuple", start_line, start_col)
+                node["elements"] = []
+                return node
+            }
+            let expr = parse_expr()
+            if (match_tok("COMMA")) {
+                let elems = [expr]
+                while (!check("RPAREN") && !check("EOF")) {
+                    push(elems, parse_expr())
+                    if (!match_tok("COMMA")) { break }
+                }
+                consume("RPAREN", "Expected ')' after tuple elements.")
+                allow_struct_init = saved
+                let node = make_ast_node("tuple", start_line, start_col)
+                node["elements"] = elems
+                return node
+            }
+            consume("RPAREN", "Expected ')' after expression.")
+            allow_struct_init = saved
+            return expr
+        }
+        if (match_tok("LBRACKET")) {
+            let saved = allow_struct_init
+            allow_struct_init = true
+            let node = make_ast_node("array", t["line"], t["col"])
+            let elems = []
+            while (!check("RBRACKET") && !check("EOF")) {
+                push(elems, parse_expr())
+                if (!match_tok("COMMA")) { break }
+            }
+            consume("RBRACKET", "Expected ']' after array elements.")
+            allow_struct_init = saved
+            node["elements"] = elems
+            return node
+        }
+        if (match_tok("LBRACE")) {
+            let saved = allow_struct_init
+            allow_struct_init = true
+            let node = make_ast_node("dict", t["line"], t["col"])
+            let entries = []
+            while (!check("RBRACE") && !check("EOF")) {
+                let k_expr = null
+                if (check("IDENT") && check_next("COLON")) {
+                    let kt = advance()
+                    k_expr = make_ast_node("literal", kt["line"], kt["col"])
+                    k_expr["val_type"] = "string"
+                    k_expr["value"] = kt["lexeme"]
+                } else {
+                    k_expr = parse_expr()
+                }
+                consume("COLON", "Expected ':' between dict key and value.")
+                let v_expr = parse_expr()
+                push(entries, { "key": k_expr, "val": v_expr })
+                if (!match_tok("COMMA")) { break }
+            }
+            consume("RBRACE", "Expected '}' after dict entries.")
+            allow_struct_init = saved
+            node["entries"] = entries
+            return node
+        }
+        if (match_tok("FN")) {
+            return parse_closure(t, false)
+        }
+        if (match_tok("ASYNC")) {
+            consume("FN", "Expected 'fn' after 'async'.")
+            return parse_closure(t, true)
+        }
+        if (match_tok("MATCH")) {
+            return parse_match_expr(t)
+        }
+
+        diag.diag_error(diag_engine, filename, t["line"], t["col"], "Expected expression, got '" + t["lexeme"] + "'.")
+        if (!check("EOF")) { advance() }
+        let err_node = make_ast_node("literal", t["line"], t["col"])
+        err_node["val_type"] = "null"
+        err_node["value"] = null
+        return err_node
+    }
+
+    parse_postfix = fn() {
+        let expr = parse_primary()
+        while (true) {
+            let prev_tok = tokens[0]
+            if (pos > 0) { prev_tok = tokens[pos - 1] }
+
+            if (check("LPAREN") && peek()["line"] == prev_tok["line"]) {
+                let call_tok = advance()
+                let saved = allow_struct_init
+                allow_struct_init = true
+                let args = []
+                while (!check("RPAREN") && !check("EOF")) {
+                    push(args, parse_expr())
+                    if (!match_tok("COMMA")) { break }
+                }
+                consume("RPAREN", "Expected ')' after call arguments.")
+                allow_struct_init = saved
+                let call_node = make_ast_node("call", call_tok["line"], call_tok["col"])
+                call_node["callee"] = expr
+                call_node["args"] = args
+                expr = call_node
+            } else if (check("LBRACKET") && peek()["line"] == prev_tok["line"]) {
+                let idx_tok = advance()
+                let saved = allow_struct_init
+                allow_struct_init = true
+                let idx_expr = parse_expr()
+                consume("RBRACKET", "Expected ']' after index expression.")
+                allow_struct_init = saved
+                let idx_node = make_ast_node("index", idx_tok["line"], idx_tok["col"])
+                idx_node["target"] = expr
+                idx_node["index"] = idx_expr
+                expr = idx_node
+            } else if (match_tok("DOT")) {
+                let dot_tok = tokens[pos - 1]
+                if (match_tok("INT")) {
+                    let num_tok = tokens[pos - 1]
+                    let tup_node = make_ast_node("tuple_index", dot_tok["line"], dot_tok["col"])
+                    tup_node["target"] = expr
+                    tup_node["index"] = num_tok["val"]
+                    expr = tup_node
+                } else {
+                    let field_tok = peek()
+                    if (is_ident_like(field_tok["kind"])) {
+                        advance()
+                    } else {
+                        field_tok = consume("IDENT", "Expected property name after '.'.")
+                    }
+                    let member_node = make_ast_node("member", dot_tok["line"], dot_tok["col"])
+                    member_node["target"] = expr
+                    member_node["field"] = field_tok["lexeme"]
+                    expr = member_node
+                }
+            } else if (match_tok("Q_DOT")) {
+                let dot_tok = tokens[pos - 1]
+                let opt_node = make_ast_node("opt_member", dot_tok["line"], dot_tok["col"])
+                opt_node["target"] = expr
+                if (match_tok("LBRACKET")) {
+                    opt_node["opt_kind"] = "index"
+                    opt_node["index"] = parse_expr()
+                    consume("RBRACKET", "Expected ']' after optional index.")
+                } else if (match_tok("LPAREN")) {
+                    opt_node["opt_kind"] = "call"
+                    let args = []
+                    while (!check("RPAREN") && !check("EOF")) {
+                        push(args, parse_expr())
+                        if (!match_tok("COMMA")) { break }
+                    }
+                    consume("RPAREN", "Expected ')' after optional call args.")
+                    opt_node["args"] = args
+                } else {
+                    opt_node["opt_kind"] = "field"
+                    let field_tok = peek()
+                    if (is_ident_like(field_tok["kind"])) { advance() }
+                    else { field_tok = consume("IDENT", "Expected property name after '?.'.") }
+                    opt_node["field"] = field_tok["lexeme"]
+                }
+                expr = opt_node
+            } else if (check("AS") && peek()["line"] == prev_tok["line"]) {
+                let as_tok = advance()
+                let ty_str = parse_type()
+                let as_node = make_ast_node("cast", as_tok["line"], as_tok["col"])
+                as_node["expr"] = expr
+                as_node["type_name"] = ty_str
+                expr = as_node
+            } else {
+                break
+            }
+        }
+        return expr
+    }
+
+    parse_unary = fn() {
+        let t = peek()
+        if (match_tok("AWAIT")) {
+            let node = make_ast_node("await", t["line"], t["col"])
+            node["value"] = parse_unary()
+            return node
+        }
+        if (match_tok("YIELD")) {
+            let node = make_ast_node("yield", t["line"], t["col"])
+            if (!check("SEMICOLON") && !check("RBRACE") && !check("RPAREN") &&
+                !check("COMMA") && !check("EOF") && peek()["line"] == t["line"]) {
+                node["value"] = parse_expr()
+            } else {
+                node["value"] = null
+            }
+            return node
+        }
+        if (match_tok("BANG") || match_tok("MINUS")) {
+            let node = make_ast_node("unary", t["line"], t["col"])
+            node["op"] = t["lexeme"]
+            node["operand"] = parse_unary()
+            return node
+        }
+        return parse_postfix()
+    }
+
+    parse_factor = fn() {
+        let left = parse_unary()
+        while (check("STAR") || check("SLASH") || check("PERCENT")) {
+            let op_tok = advance()
+            let right = parse_unary()
+            let bin = make_ast_node("binary", op_tok["line"], op_tok["col"])
+            bin["op"] = op_tok["lexeme"]
+            bin["left"] = left
+            bin["right"] = right
+            left = bin
+        }
+        return left
+    }
+
+    parse_term = fn() {
+        let left = parse_factor()
+        while (check("PLUS") || check("MINUS")) {
+            let op_tok = advance()
+            let right = parse_factor()
+            let bin = make_ast_node("binary", op_tok["line"], op_tok["col"])
+            bin["op"] = op_tok["lexeme"]
+            bin["left"] = left
+            bin["right"] = right
+            left = bin
+        }
+        return left
+    }
+
+    parse_range = fn() {
+        let left = parse_term()
+        if (match_tok("DOT_DOT")) {
+            let op_tok = tokens[pos - 1]
+            let right = parse_term()
+            let rng = make_ast_node("range", op_tok["line"], op_tok["col"])
+            rng["start"] = left
+            rng["end"] = right
+            return rng
+        }
+        return left
+    }
+
+    parse_comparison = fn() {
+        let left = parse_range()
+        while (true) {
+            if (check("LT") || check("LT_EQ") || check("GT") || check("GT_EQ")) {
+                let op_tok = advance()
+                let right = parse_range()
+                let bin = make_ast_node("binary", op_tok["line"], op_tok["col"])
+                bin["op"] = op_tok["lexeme"]
+                bin["left"] = left
+                bin["right"] = right
+                left = bin
+            } else if (check("IDENT") && peek()["lexeme"] == "is") {
+                let is_tok = advance()
+                let ty_str = parse_type()
+                let is_node = make_ast_node("is_type", is_tok["line"], is_tok["col"])
+                is_node["expr"] = left
+                is_node["type_name"] = ty_str
+                left = is_node
+            } else {
+                break
+            }
+        }
+        return left
+    }
+
+    parse_equality = fn() {
+        let left = parse_comparison()
+        while (check("EQ_EQ") || check("BANG_EQ")) {
+            let op_tok = advance()
+            let right = parse_comparison()
+            let bin = make_ast_node("binary", op_tok["line"], op_tok["col"])
+            bin["op"] = op_tok["lexeme"]
+            bin["left"] = left
+            bin["right"] = right
+            left = bin
+        }
+        return left
+    }
+
+    parse_and = fn() {
+        let left = parse_equality()
+        while (match_tok("AMP_AMP")) {
+            let op_tok = tokens[pos - 1]
+            let right = parse_equality()
+            let bin = make_ast_node("binary", op_tok["line"], op_tok["col"])
+            bin["op"] = "&&"
+            bin["left"] = left
+            bin["right"] = right
+            left = bin
+        }
+        return left
+    }
+
+    parse_or = fn() {
+        let left = parse_and()
+        while (match_tok("PIPE_PIPE")) {
+            let op_tok = tokens[pos - 1]
+            let right = parse_and()
+            let bin = make_ast_node("binary", op_tok["line"], op_tok["col"])
+            bin["op"] = "||"
+            bin["left"] = left
+            bin["right"] = right
+            left = bin
+        }
+        return left
+    }
+
+    parse_coalesce = fn() {
+        let left = parse_or()
+        while (match_tok("QQ")) {
+            let op_tok = tokens[pos - 1]
+            let right = parse_or()
+            let bin = make_ast_node("coalesce", op_tok["line"], op_tok["col"])
+            bin["left"] = left
+            bin["right"] = right
+            left = bin
+        }
+        return left
+    }
+
+    parse_assignment = fn() {
+        let expr = parse_coalesce()
+        if (check("EQUAL") || check("PLUS_EQ") || check("MINUS_EQ") || check("STAR_EQ") || check("SLASH_EQ")) {
+            let op_tok = advance()
+            let val = parse_assignment()
+            let assign_node = make_ast_node("assign", op_tok["line"], op_tok["col"])
+            assign_node["target"] = expr
+            assign_node["op"] = op_tok["lexeme"]
+            assign_node["value"] = val
+            return assign_node
+        }
+        return expr
+    }
+
+    parse_expr = parse_assignment
+
+    parse_block = fn() {
+        let start_tok = consume("LBRACE", "Expected '{' to start block.")
+        let stmts = []
+        while (!check("RBRACE") && !check("EOF")) {
+            push(stmts, parse_declaration())
+        }
+        consume("RBRACE", "Expected '}' to end block.")
+        let node = make_ast_node("block", start_tok["line"], start_tok["col"])
+        node["stmts"] = stmts
+        return node
+    }
+
+    parse_fn_decl = fn(tok, is_async) {
+        let id_tok = consume("IDENT", "Expected function name.")
+        consume("LPAREN", "Expected '(' after function name.")
+        let params = parse_params()
+        consume("RPAREN", "Expected ')' after parameters.")
+        let ret_ty = null
+        if (match_tok("ARROW")) {
+            ret_ty = parse_type()
+        }
+        let body = parse_block()
+        let node = make_ast_node("fn", tok["line"], tok["col"])
+        node["name"] = id_tok["lexeme"]
+        node["params"] = params
+        node["return_type"] = ret_ty
+        node["body"] = body
+        node["is_async"] = is_async
+        return node
+    }
+
+    parse_import_stmt = fn(tok) {
+        let node = make_ast_node("import", tok["line"], tok["col"])
+        if (check("STRING")) {
+            let path_tok = advance()
+            node["path"] = path_tok["val"]
+            if (match_tok("AS")) {
+                let alias_tok = consume("IDENT", "Expected alias name after 'as'.")
+                node["alias"] = alias_tok["lexeme"]
+            } else {
+                let pstr = node["path"]
+                let last_slash = -1
+                let pi = 0
+                while (pi < len(pstr)) {
+                    let ch = slice(pstr, pi, pi + 1)
+                    if (ch == "/" || ch == "\\") { last_slash = pi }
+                    pi = pi + 1
+                }
+                let base = pstr
+                if (last_slash >= 0) {
+                    base = slice(pstr, last_slash + 1, len(pstr))
+                }
+                if (len(base) > 4 && slice(base, len(base) - 4, len(base)) == ".muz") {
+                    base = slice(base, 0, len(base) - 4)
+                }
+                node["alias"] = base
+            }
+            node["imported_names"] = []
+        } else if (match_tok("LBRACE")) {
+            let names = []
+            while (!check("RBRACE") && !check("EOF")) {
+                let n_tok = consume("IDENT", "Expected imported identifier name.")
+                let alias_name = n_tok["lexeme"]
+                if (match_tok("AS")) {
+                    alias_name = consume("IDENT", "Expected alias name after 'as'.")["lexeme"]
+                }
+                push(names, { "name": n_tok["lexeme"], "alias": alias_name })
+                if (!match_tok("COMMA")) { break }
+            }
+            consume("RBRACE", "Expected '}' after import names.")
+            consume("FROM", "Expected 'from' after import list.")
+            let path_tok = consume("STRING", "Expected module path string.")
+            node["path"] = path_tok["val"]
+            node["alias"] = null
+            node["imported_names"] = names
+        } else {
+            diag.diag_error(diag_engine, filename, tok["line"], tok["col"], "Expected module path or '{' after 'import'.")
+            node["path"] = ""
+            node["alias"] = null
+            node["imported_names"] = []
+        }
+        match_tok("SEMICOLON")
+        return node
+    }
+
+    parse_statement = fn() {
+        let t = peek()
+        if (match_tok("IF")) {
+            let saved = allow_struct_init
+            allow_struct_init = false
+            let cond = parse_expr()
+            allow_struct_init = saved
+            let then_branch = parse_block()
+            let else_branch = null
+            if (match_tok("ELSE")) {
+                if (check("IF")) {
+                    else_branch = parse_statement()
+                } else {
+                    else_branch = parse_block()
+                }
+            }
+            let node = make_ast_node("if", t["line"], t["col"])
+            node["cond"] = cond
+            node["then_branch"] = then_branch
+            node["else_branch"] = else_branch
+            return node
+        }
+        if (match_tok("WHILE")) {
+            let saved = allow_struct_init
+            allow_struct_init = false
+            let cond = parse_expr()
+            allow_struct_init = saved
+            let body = parse_block()
+            let node = make_ast_node("while", t["line"], t["col"])
+            node["cond"] = cond
+            node["body"] = body
+            return node
+        }
+        if (match_tok("FOR")) {
+            let has_p = match_tok("LPAREN")
+            let var_name = ""
+            let destr_pat = null
+            if (check("LPAREN") || check("LBRACKET")) {
+                destr_pat = parse_match_pattern()
+            } else {
+                var_name = consume("IDENT", "Expected variable name in for..in loop.")["lexeme"]
+            }
+            consume("IN", "Expected 'in' in for loop.")
+            let saved = allow_struct_init
+            allow_struct_init = false
+            let iter_expr = parse_expr()
+            allow_struct_init = saved
+            if (has_p) { consume("RPAREN", "Expected ')' after for..in header.") }
+            let body = parse_block()
+            let node = make_ast_node("for_in", t["line"], t["col"])
+            node["var_name"] = var_name
+            node["destr_pat"] = destr_pat
+            node["iter_expr"] = iter_expr
+            node["body"] = body
+            return node
+        }
+        if (match_tok("RETURN")) {
+            let val = null
+            if (!check("SEMICOLON") && !check("RBRACE") && !check("EOF") &&
+                peek()["line"] == t["line"]) {
+                val = parse_expr()
+            }
+            match_tok("SEMICOLON")
+            let node = make_ast_node("return", t["line"], t["col"])
+            node["value"] = val
+            return node
+        }
+        if (match_tok("THROW")) {
+            let val = parse_expr()
+            match_tok("SEMICOLON")
+            let node = make_ast_node("throw", t["line"], t["col"])
+            node["value"] = val
+            return node
+        }
+        if (match_tok("TRY")) {
+            let body = parse_block()
+            let catch_var = null
+            let catch_body = null
+            if (match_tok("CATCH")) {
+                if (match_tok("LPAREN")) {
+                    catch_var = consume("IDENT", "Expected catch error variable name.")["lexeme"]
+                    consume("RPAREN", "Expected ')' after catch variable.")
+                } else if (check("IDENT")) {
+                    catch_var = advance()["lexeme"]
+                }
+                catch_body = parse_block()
+            }
+            let fin_body = null
+            if (match_tok("FINALLY")) {
+                fin_body = parse_block()
+            }
+            if (catch_body == null && fin_body == null) {
+                diag.diag_error(diag_engine, filename, t["line"], t["col"], "Expected 'catch' or 'finally' after 'try' block.")
+            }
+            let node = make_ast_node("try", t["line"], t["col"])
+            node["body"] = body
+            node["catch_var"] = catch_var
+            node["catch_body"] = catch_body
+            node["finally_body"] = fin_body
+            return node
+        }
+        if (match_tok("BREAK")) {
+            match_tok("SEMICOLON")
+            return make_ast_node("break", t["line"], t["col"])
+        }
+        if (match_tok("CONTINUE")) {
+            match_tok("SEMICOLON")
+            return make_ast_node("continue", t["line"], t["col"])
+        }
+        if (check("LBRACE")) {
+            return parse_block()
+        }
+
+        let err_before = len(diag_engine["diagnostics"])
+        let expr = parse_expr()
+        if (len(diag_engine["diagnostics"]) > err_before) {
+            synchronize()
+        } else {
+            match_tok("SEMICOLON")
+        }
+        let node = make_ast_node("expr_stmt", t["line"], t["col"])
+        node["expr"] = expr
+        return node
+    }
+
+    parse_declaration = fn() {
+        let t = peek()
+        if (match_tok("EXPORT")) {
+            let decl = parse_declaration()
+            let node = make_ast_node("export", t["line"], t["col"])
+            node["decl"] = decl
+            return node
+        }
+        if (match_tok("PRIVATE")) {
+            let decl = parse_declaration()
+            let node = make_ast_node("private", t["line"], t["col"])
+            node["decl"] = decl
+            return node
+        }
+        if (match_tok("LET") || match_tok("CONST")) {
+            let is_const = (t["kind"] == "CONST")
+            if (check("LPAREN") || check("LBRACKET") || check("LBRACE")) {
+                let dpat = parse_match_pattern()
+                consume("EQUAL", "Expected '=' after destructuring pattern.")
+                let init_expr = parse_expr()
+                match_tok("SEMICOLON")
+                let dnode = make_ast_node("let_destr", t["line"], t["col"])
+                dnode["pattern"] = dpat
+                dnode["is_const"] = is_const
+                dnode["init"] = init_expr
+                return dnode
+            }
+            let id_tok = consume("IDENT", "Expected variable name.")
+            let type_ann = null
+            if (match_tok("COLON")) {
+                type_ann = parse_type()
+            }
+            let init_expr = null
+            if (match_tok("EQUAL")) {
+                init_expr = parse_expr()
+            }
+            match_tok("SEMICOLON")
+            let node = make_ast_node("let", t["line"], t["col"])
+            node["name"] = id_tok["lexeme"]
+            node["is_const"] = is_const
+            node["type"] = type_ann
+            node["init"] = init_expr
+            return node
+        }
+        if (match_tok("FN")) {
+            return parse_fn_decl(t, false)
+        }
+        if (check("ASYNC") && check_next("FN")) {
+            advance()
+            advance()
+            return parse_fn_decl(t, true)
+        }
+        if (match_tok("STRUCT")) {
+            let id_tok = consume("IDENT", "Expected struct name.")
+            let ifaces = []
+            if (match_tok("COLON")) {
+                push(ifaces, consume("IDENT", "Expected interface name.")["lexeme"])
+                while (match_tok("COMMA")) {
+                    push(ifaces, consume("IDENT", "Expected interface name.")["lexeme"])
+                }
+            }
+            consume("LBRACE", "Expected '{' for struct body.")
+            let fields = []
+            let methods = []
+            while (!check("RBRACE") && !check("EOF")) {
+                if (match_tok("FN")) {
+                    let m = parse_fn_decl(tokens[pos - 1], false)
+                    push(methods, m)
+                } else if (check("ASYNC") && check_next("FN")) {
+                    let at = advance()
+                    advance()
+                    let m = parse_fn_decl(at, true)
+                    push(methods, m)
+                } else {
+                    let f_tok = consume("IDENT", "Expected field name.")
+                    let f_ty = "any"
+                    if (match_tok("COLON")) {
+                        f_ty = parse_type()
+                    }
+                    let def_expr = null
+                    if (match_tok("EQUAL")) {
+                        def_expr = parse_expr()
+                    }
+                    match_tok("COMMA")
+                    match_tok("SEMICOLON")
+                    push(fields, { "name": f_tok["lexeme"], "type": f_ty, "default": def_expr })
+                }
+            }
+            consume("RBRACE", "Expected '}' after struct body.")
+            let node = make_ast_node("struct", t["line"], t["col"])
+            node["name"] = id_tok["lexeme"]
+            node["interfaces"] = ifaces
+            node["fields"] = fields
+            node["methods"] = methods
+            return node
+        }
+        if (match_tok("ENUM")) {
+            let id_tok = consume("IDENT", "Expected enum name.")
+            consume("LBRACE", "Expected '{' for enum body.")
+            let variants = []
+            while (!check("RBRACE") && !check("EOF")) {
+                let v_tok = consume("IDENT", "Expected enum variant name.")
+                push(variants, v_tok["lexeme"])
+                if (!match_tok("COMMA")) { break }
+            }
+            consume("RBRACE", "Expected '}' after enum body.")
+            let node = make_ast_node("enum", t["line"], t["col"])
+            node["name"] = id_tok["lexeme"]
+            node["variants"] = variants
+            return node
+        }
+        if (match_tok("INTERFACE")) {
+            let id_tok = consume("IDENT", "Expected interface name.")
+            consume("LBRACE", "Expected '{' for interface body.")
+            let methods = []
+            while (!check("RBRACE") && !check("EOF")) {
+                consume("FN", "Expected 'fn' in interface method.")
+                let m_tok = consume("IDENT", "Expected method name.")
+                consume("LPAREN", "Expected '(' after method name.")
+                let m_params = parse_params()
+                consume("RPAREN", "Expected ')' after method parameters.")
+                let m_ret = null
+                if (match_tok("ARROW")) {
+                    m_ret = parse_type()
+                }
+                match_tok("SEMICOLON")
+                push(methods, { "name": m_tok["lexeme"], "params": m_params, "return_type": m_ret })
+            }
+            consume("RBRACE", "Expected '}' after interface body.")
+            let node = make_ast_node("interface", t["line"], t["col"])
+            node["name"] = id_tok["lexeme"]
+            node["methods"] = methods
+            return node
+        }
+        if (match_tok("IMPORT")) {
+            return parse_import_stmt(t)
+        }
+        return parse_statement()
+    }
+
+    let stmts = []
+    while (!check("EOF")) {
+        push(stmts, parse_declaration())
+    }
+
+    return {
+        "kind": "program",
+        "statements": stmts
+    }
+}

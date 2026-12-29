@@ -1,0 +1,48 @@
+{
+  "name": "muz-language",
+  "displayName": "MUZ Language Support",
+  "description": "Syntax highlighting, language configuration, snippets, and LSP integration for MUZ 0.5.0 (.muz). Local extension template (not published to marketplace).",
+  "version": "0.5.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "muz",
+        "aliases": ["MUZ", "muz"],
+        "extensions": [".muz"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "muz",
+        "scopeName": "source.muz",
+        "path": "./syntaxes/muz.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "muz",
+        "path": "./snippets/muz.json"
+      }
+    ],
+    "configuration": {
+      "title": "MUZ",
+      "properties": {
+        "muz.lsp.path": {
+          "type": "string",
+          "default": "muz",
+          "description": "Path to the MUZ CLI binary invoked with 'lsp'."
+        },
+        "muz.format.onSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run 'muz fmt' on save."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -rdynamic CMakeFiles/muz.dir/src/muz/main.cpp.o -o muz  -Wl,-rpath,:::::::::::::::::::::: libmuz_core.a -ldl 

@@ -1,0 +1,638 @@
+// Pure-MUZ Bytecode module: Opcodes, StdLib index table, Chunks, and MUZBC001 Serialization
+
+export const OP_PUSH_CONST = 0
+export const OP_PUSH_NULL = 1
+export const OP_PUSH_TRUE = 2
+export const OP_PUSH_FALSE = 3
+export const OP_POP = 4
+export const OP_DUP = 5
+export const OP_DUP2 = 6
+
+export const OP_LOAD_LOCAL = 7
+export const OP_STORE_LOCAL = 8
+export const OP_LOAD_GLOBAL = 9
+export const OP_STORE_GLOBAL = 10
+export const OP_LOAD_BUILTIN = 11
+export const OP_LOAD_UPVALUE = 12
+export const OP_STORE_UPVALUE = 13
+export const OP_CLOSE_UPVALUES = 14
+
+export const OP_ADD = 15
+export const OP_SUB = 16
+export const OP_MUL = 17
+export const OP_DIV = 18
+export const OP_MOD = 19
+export const OP_NEGATE = 20
+export const OP_NOT = 21
+
+export const OP_EQUAL = 22
+export const OP_NOT_EQUAL = 23
+export const OP_LESS = 24
+export const OP_LESS_EQUAL = 25
+export const OP_GREATER = 26
+export const OP_GREATER_EQUAL = 27
+
+export const OP_BUILD_ARRAY = 28
+export const OP_BUILD_DICT = 29
+export const OP_INDEX_GET = 30
+export const OP_INDEX_SET = 31
+export const OP_ITER_LEN = 32
+export const OP_ITER_GET = 33
+
+export const OP_CLOSURE = 34
+export const OP_JUMP = 35
+export const OP_JUMP_IF_FALSE = 36
+export const OP_JUMP_IF_TRUE = 37
+
+export const OP_PUSH_TRY = 38
+export const OP_POP_TRY = 39
+export const OP_THROW = 40
+export const OP_CALL = 41
+export const OP_RETURN = 42
+export const OP_HALT = 43
+
+export const OP_BUILD_TUPLE = 44
+export const OP_BUILD_STRUCT = 45
+export const OP_LOAD_FIELD = 46
+export const OP_STORE_FIELD = 47
+export const OP_MAKE_ENUM = 48
+export const OP_CHECK_TYPE = 49
+export const OP_IS_TYPE = 50
+export const OP_CAST_TYPE = 51
+export const OP_JUMP_IF_NULL = 52
+export const OP_JUMP_IF_NOT_NULL = 53
+export const OP_JUMP_IF_NOT_UNSET = 54
+export const OP_BUILD_RANGE = 55
+export const OP_YIELD = 56
+export const OP_AWAIT = 57
+export const OP_ITER_STEP = 58
+export const OP_UNPACK_TUPLE = 59
+export const OP_UNPACK_ARRAY = 60
+export const OP_UNPACK_CHECK_STRUCT = 61
+export const OP_MATCH_ENUM = 62
+export const OP_MATCH_STRUCT = 63
+export const OP_MATCH_TUPLE_LEN = 64
+export const OP_MATCH_ARRAY_LEN = 65
+export const OP_MATCH_DICT_HAS_KEY = 66
+export const OP_TUPLE_GET = 67
+
+export const BUILTIN_INDICES = {
+    "say": 0, "print": 1, "ask": 2, "type": 3, "to_int": 4, "to_float": 5, "to_str": 6, "to_bool": 7,
+    "len": 8, "push": 9, "pop": 10, "slice": 11, "contains": 12, "join": 13, "split": 14, "reverse": 15,
+    "range": 16, "upper": 17, "lower": 18, "trim": 19, "replace": 20, "abs": 21, "min": 22, "max": 23,
+    "floor": 24, "ceil": 25, "round": 26, "sqrt": 27, "pow": 28, "clock": 29, "assert": 30, "byte_len": 31,
+    "ord": 32, "chr": 33, "is_valid_utf8": 34, "has": 35, "get": 36, "remove": 37, "keys": 38, "values": 39,
+    "entries": 40, "map": 41, "filter": 42, "reduce": 43
+}
+
+// TypeKind constants matching include/muz/types.hpp
+export const TY_ANY = 0
+export const TY_UNKNOWN = 1
+export const TY_NEVER = 2
+export const TY_VOID = 3
+export const TY_NULL = 4
+export const TY_BOOL = 5
+export const TY_INT = 6
+export const TY_FLOAT = 7
+export const TY_STRING = 8
+export const TY_ARRAY = 9
+export const TY_DICT = 10
+export const TY_TUPLE = 11
+export const TY_FUNCTION = 12
+export const TY_OPTIONAL = 13
+export const TY_STRUCT = 14
+export const TY_ENUM = 15
+export const TY_INTERFACE = 16
+export const TY_GENERATOR = 17
+export const TY_TASK = 18
+
+// Exact virtual standard library module ABI mapping (documented VM/stdlib dependency)
+export const STD_MODULES = {
+    "std/fs": [
+        ["read_text", "fn", 44], ["write_text", "fn", 45], ["append_text", "fn", 46],
+        ["read_bytes", "fn", 47], ["write_bytes", "fn", 48], ["exists", "fn", 49],
+        ["remove", "fn", 50], ["copy", "fn", 51], ["move", "fn", 52],
+        ["info", "fn", 53], ["mkdir", "fn", 54], ["list_dir", "fn", 55],
+        ["rmdir", "fn", 56], ["resolve", "fn", 57]
+    ],
+    "std/json": [
+        ["parse", "fn", 58], ["stringify", "fn", 59], ["is_valid", "fn", 60]
+    ],
+    "std/env": [
+        ["get", "fn", 61], ["has", "fn", 62], ["args", "fn", 63], ["exe", "fn", 64],
+        ["cwd", "fn", 65], ["chdir", "fn", 66], ["platform", "fn", 67], ["exit", "fn", 68]
+    ],
+    "std/math": [
+        ["PI", "const_f", 3.14159265358979323846],
+        ["E", "const_f", 2.71828182845904523536],
+        ["TAU", "const_f", 6.28318530717958647692],
+        ["SQRT2", "const_f", 1.41421356237309504880],
+        ["abs", "fn", 21], ["min", "fn", 22], ["max", "fn", 23],
+        ["floor", "fn", 24], ["ceil", "fn", 25], ["round", "fn", 26],
+        ["sqrt", "fn", 27], ["pow", "fn", 28],
+        ["trunc", "fn", 69], ["cbrt", "fn", 70], ["exp", "fn", 71],
+        ["log", "fn", 72], ["log2", "fn", 73], ["log10", "fn", 74],
+        ["sin", "fn", 75], ["cos", "fn", 76], ["tan", "fn", 77],
+        ["asin", "fn", 78], ["acos", "fn", 79], ["atan", "fn", 80],
+        ["atan2", "fn", 81], ["sinh", "fn", 82], ["cosh", "fn", 83],
+        ["tanh", "fn", 84], ["hypot", "fn", 85], ["clamp", "fn", 86],
+        ["is_nan", "fn", 87], ["is_inf", "fn", 88], ["is_finite", "fn", 89]
+    ],
+    "std/collections": [
+        ["sort", "fn", 90], ["reverse", "fn", 15], ["find", "fn", 91],
+        ["find_index", "fn", 92], ["contains", "fn", 12], ["filter", "fn", 42],
+        ["map", "fn", 41], ["reduce", "fn", 43], ["unique", "fn", 93],
+        ["slice", "fn", 11], ["copy", "fn", 94], ["deep_copy", "fn", 95],
+        ["flatten", "fn", 96], ["zip", "fn", 97], ["count", "fn", 98],
+        ["any", "fn", 99], ["all", "fn", 100], ["range", "fn", 16]
+    ],
+    "std/random": [
+        ["seed", "fn", 101], ["int", "fn", 102], ["float", "fn", 103],
+        ["choice", "fn", 104], ["shuffle", "fn", 105]
+    ],
+    "std/time": [
+        ["now", "fn", 106], ["now_ms", "fn", 107], ["date", "fn", 108],
+        ["clock_parts", "fn", 109], ["parts", "fn", 110], ["from_parts", "fn", 111],
+        ["format", "fn", 112], ["parse", "fn", 113], ["diff", "fn", 114]
+    ],
+    "std/str": [
+        ["len", "fn", 8], ["byte_len", "fn", 31], ["ord", "fn", 32],
+        ["chr", "fn", 33], ["is_valid_utf8", "fn", 34], ["upper", "fn", 17],
+        ["lower", "fn", 18], ["trim", "fn", 19], ["trim_left", "fn", 115],
+        ["trim_right", "fn", 116], ["starts_with", "fn", 117], ["ends_with", "fn", 118],
+        ["contains", "fn", 12], ["index_of", "fn", 119], ["last_index_of", "fn", 120],
+        ["replace", "fn", 20], ["split", "fn", 14], ["join", "fn", 13],
+        ["slice", "fn", 11], ["reverse", "fn", 15], ["repeat", "fn", 121],
+        ["pad_left", "fn", 122], ["pad_right", "fn", 123], ["format", "fn", 124]
+    ],
+    "std/regex": [
+        ["match", "fn", 125], ["test", "fn", 126], ["search", "fn", 127],
+        ["find_all", "fn", 128], ["replace", "fn", 129], ["split", "fn", 130]
+    ],
+    "std/data": [
+        ["deep_copy", "fn", 131], ["to_json", "fn", 132], ["from_json", "fn", 133],
+        ["inspect", "fn", 134], ["merge", "fn", 135], ["to_int", "fn", 4],
+        ["to_float", "fn", 5], ["to_str", "fn", 6], ["to_bool", "fn", 7],
+        ["type", "fn", 3]
+    ],
+    "std/types": [
+        ["type_of", "fn", 136], ["is_null", "fn", 137], ["is_bool", "fn", 138],
+        ["is_int", "fn", 139], ["is_float", "fn", 140], ["is_number", "fn", 141],
+        ["is_string", "fn", 142], ["is_array", "fn", 143], ["is_dict", "fn", 144],
+        ["is_tuple", "fn", 145], ["is_struct", "fn", 146], ["is_enum", "fn", 147],
+        ["is_range", "fn", 148], ["is_generator", "fn", 149], ["is_task", "fn", 150],
+        ["is_callable", "fn", 151], ["struct_name", "fn", 152], ["struct_fields", "fn", 153],
+        ["enum_name", "fn", 154], ["enum_variant", "fn", 155], ["tuple_len", "fn", 156]
+    ],
+    "std/iter": [
+        ["next", "fn", 157], ["collect", "fn", 158], ["take", "fn", 159],
+        ["range", "fn", 160], ["gen_state", "fn", 161], ["is_done", "fn", 162]
+    ],
+    "std/task": [
+        ["await_task", "fn", 163], ["await_all", "fn", 164], ["cancel", "fn", 165],
+        ["state", "fn", 166], ["is_done", "fn", 167], ["result", "fn", 168],
+        ["error", "fn", 169]
+    ],
+    "std/test": [
+        ["suite", "fn", 170], ["test", "fn", 171], ["before_each", "fn", 172],
+        ["after_each", "fn", 173], ["assert_eq", "fn", 174], ["assert_ne", "fn", 175],
+        ["assert_true", "fn", 176], ["assert_false", "fn", 177], ["assert_null", "fn", 178],
+        ["assert_not_null", "fn", 179], ["assert_throws", "fn", 180], ["skip", "fn", 181],
+        ["fail", "fn", 182]
+    ],
+    "std/ffi": [
+        ["version", "fn", 183], ["is_allowed", "fn", 184], ["has", "fn", 185],
+        ["list", "fn", 186], ["call", "fn", 187], ["load", "fn", 188]
+    ]
+}
+
+export fn is_std_module(name) {
+    return has(STD_MODULES, name)
+}
+
+export fn make_chunk() {
+    return {
+        "code": [],
+        "constants": [],
+        "const_map": {},
+        "locations": []
+    }
+}
+
+export fn add_constant(chunk, val) {
+    let consts = chunk["constants"]
+    let cmap = chunk["const_map"]
+    let vt = type(val)
+    let key = ""
+    if (vt == "null") {
+        key = "n:"
+    } else if (vt == "bool") {
+        if (val) { key = "b:1" } else { key = "b:0" }
+    } else if (vt == "int") {
+        key = "i:" + to_str(val)
+    } else if (vt == "float") {
+        key = "f:" + to_str(val)
+    } else if (vt == "string") {
+        key = "s:" + val
+    } else {
+        push(consts, val)
+        return len(consts) - 1
+    }
+    if (has(cmap, key)) {
+        return cmap[key]
+    }
+    let idx = len(consts)
+    push(consts, val)
+    cmap[key] = idx
+    return idx
+}
+
+export fn emit_byte(chunk, b, line, col) {
+    push(chunk["code"], to_int(b) % 256)
+    push(chunk["locations"], line * 1048576 + col)
+}
+
+export fn emit_op(chunk, op, line, col) {
+    emit_byte(chunk, op, line, col)
+}
+
+export fn emit_u32(chunk, val, line, col) {
+    let v = to_int(val)
+    if (v < 0) {
+        v = v + 4294967296
+    }
+    let b0 = to_int(floor(v / 16777216)) % 256
+    let b1 = to_int(floor(v / 65536)) % 256
+    let b2 = to_int(floor(v / 256)) % 256
+    let b3 = v % 256
+    emit_byte(chunk, b0, line, col)
+    emit_byte(chunk, b1, line, col)
+    emit_byte(chunk, b2, line, col)
+    emit_byte(chunk, b3, line, col)
+}
+
+export fn emit_jump(chunk, op, line, col) {
+    emit_op(chunk, op, line, col)
+    let offset = len(chunk["code"])
+    emit_u32(chunk, 0, line, col)
+    return offset
+}
+
+export fn patch_jump(chunk, offset, target_ip) {
+    let v = to_int(target_ip)
+    let b0 = to_int(floor(v / 16777216)) % 256
+    let b1 = to_int(floor(v / 65536)) % 256
+    let b2 = to_int(floor(v / 256)) % 256
+    let b3 = v % 256
+    let code = chunk["code"]
+    code[offset + 0] = b0
+    code[offset + 1] = b1
+    code[offset + 2] = b2
+    code[offset + 3] = b3
+}
+
+fn write_u8(buf, v) {
+    let iv = to_int(v) % 256
+    if (iv < 0) { iv = iv + 256 }
+    push(buf, iv)
+}
+
+fn write_u32(buf, val) {
+    let v = to_int(val)
+    if (v < 0) { v = v + 4294967296 }
+    push(buf, to_int(floor(v / 16777216)) % 256)
+    push(buf, to_int(floor(v / 65536)) % 256)
+    push(buf, to_int(floor(v / 256)) % 256)
+    push(buf, v % 256)
+}
+
+fn write_u64_pair(buf, hi, lo) {
+    write_u32(buf, hi)
+    write_u32(buf, lo)
+}
+
+fn write_i64(buf, val) {
+    let v = to_int(val)
+    if (v >= 0) {
+        let hi = to_int(floor(v / 4294967296))
+        let lo = v - hi * 4294967296
+        write_u64_pair(buf, hi, lo)
+    } else {
+        // Two's complement for negative signed 64-bit integers
+        let mag = -(v + 1)
+        let mag_hi = to_int(floor(mag / 4294967296))
+        let mag_lo = mag - mag_hi * 4294967296
+        let hi = 4294967295 - mag_hi
+        let lo = 4294967295 - mag_lo
+        write_u64_pair(buf, hi, lo)
+    }
+}
+
+fn encode_utf8_bytes(s) {
+    let out = []
+    let i = 0
+    let n = len(s)
+    while (i < n) {
+        let cp = ord(s[i])
+        if (cp < 128) {
+            push(out, cp)
+        } else if (cp < 2048) {
+            push(out, 192 + to_int(floor(cp / 64)))
+            push(out, 128 + (cp % 64))
+        } else if (cp < 65536) {
+            push(out, 224 + to_int(floor(cp / 4096)))
+            push(out, 128 + (to_int(floor(cp / 64)) % 64))
+            push(out, 128 + (cp % 64))
+        } else {
+            push(out, 240 + to_int(floor(cp / 262144)))
+            push(out, 128 + (to_int(floor(cp / 4096)) % 64))
+            push(out, 128 + (to_int(floor(cp / 64)) % 64))
+            push(out, 128 + (cp % 64))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn write_str(buf, s) {
+    let bytes = encode_utf8_bytes(to_str(s))
+    let n = len(bytes)
+    write_u32(buf, n)
+    let i = 0
+    while (i < n) {
+        push(buf, bytes[i])
+        i = i + 1
+    }
+}
+
+fn write_f64(buf, f) {
+    let val = to_float(f)
+    if (val == 0.0) {
+        write_u64_pair(buf, 0, 0)
+        return
+    }
+    let sign = 0
+    if (val < 0.0) {
+        sign = 1
+        val = -val
+    }
+    let exp = 1023
+    while (val >= 2.0 && exp < 2046) {
+        val = val / 2.0
+        exp = exp + 1
+    }
+    while (val < 1.0 && exp > 0) {
+        val = val * 2.0
+        exp = exp - 1
+    }
+    let frac = val - 1.0
+    if (exp == 0) {
+        frac = val
+    }
+    // High 20 bits of 52-bit mantissa
+    let scaled_hi = frac * 1048576.0
+    let mant_hi = to_int(floor(scaled_hi))
+    let rem = scaled_hi - to_float(mant_hi)
+    // Low 32 bits of 52-bit mantissa
+    let mant_lo = to_int(floor(rem * 4294967296.0 + 0.5))
+    if (mant_lo >= 4294967296) {
+        mant_lo = 0
+        mant_hi = mant_hi + 1
+        if (mant_hi >= 1048576) {
+            mant_hi = 0
+            exp = exp + 1
+        }
+    }
+    let hi = sign * 2147483648 + exp * 1048576 + mant_hi
+    write_u64_pair(buf, hi, mant_lo)
+}
+
+export fn serialize_program(program) {
+    let buf = []
+
+    // Magic bytes: "MUZBC001"
+    push(buf, 77)
+    push(buf, 85)
+    push(buf, 90)
+    push(buf, 66)
+    push(buf, 67)
+    push(buf, 48)
+    push(buf, 48)
+    push(buf, 49)
+
+    // Format version: 1
+    write_u32(buf, 1)
+
+    // Global count and global names
+    write_u32(buf, program["global_count"])
+    let g_names = program["global_names"]
+    write_u32(buf, len(g_names))
+    let g = 0
+    while (g < len(g_names)) {
+        write_str(buf, g_names[g])
+        g = g + 1
+    }
+
+    // Types metadata
+    let types = program["types"]
+    write_u32(buf, len(types))
+    let t = 0
+    while (t < len(types)) {
+        let ty = types[t]
+        write_u8(buf, ty["kind"])
+        write_u32(buf, ty["nominal_id"])
+        write_str(buf, ty["display_name"])
+        let children = ty["child_ids"]
+        write_u32(buf, len(children))
+        let ch = 0
+        while (ch < len(children)) {
+            write_u32(buf, children[ch])
+            ch = ch + 1
+        }
+        t = t + 1
+    }
+
+    // Structs metadata
+    let structs = program["structs"]
+    write_u32(buf, len(structs))
+    let s = 0
+    while (s < len(structs)) {
+        let st = structs[s]
+        write_u32(buf, st["type_id"])
+        write_str(buf, st["name"])
+        let f_names = st["field_names"]
+        let f_types = st["field_types"]
+        write_u32(buf, len(f_names))
+        let f = 0
+        while (f < len(f_names)) {
+            write_str(buf, f_names[f])
+            write_u32(buf, f_types[f])
+            f = f + 1
+        }
+        let methods = st["methods"]
+        write_u32(buf, len(methods))
+        let mt = 0
+        while (mt < len(methods)) {
+            write_str(buf, methods[mt]["name"])
+            write_u32(buf, methods[mt]["fn_idx"])
+            mt = mt + 1
+        }
+        let ifaces = st["interface_ids"]
+        write_u32(buf, len(ifaces))
+        let if_i = 0
+        while (if_i < len(ifaces)) {
+            write_u32(buf, ifaces[if_i])
+            if_i = if_i + 1
+        }
+        s = s + 1
+    }
+
+    // Enums metadata
+    let enums = program["enums"]
+    write_u32(buf, len(enums))
+    let e = 0
+    while (e < len(enums)) {
+        let en = enums[e]
+        write_u32(buf, en["type_id"])
+        write_str(buf, en["name"])
+        let variants = en["variants"]
+        write_u32(buf, len(variants))
+        let v = 0
+        while (v < len(variants)) {
+            write_str(buf, variants[v])
+            v = v + 1
+        }
+        e = e + 1
+    }
+
+    // Interfaces metadata
+    let ifaces = program["interfaces"]
+    write_u32(buf, len(ifaces))
+    let ifc = 0
+    while (ifc < len(ifaces)) {
+        let if_item = ifaces[ifc]
+        write_u32(buf, if_item["type_id"])
+        write_str(buf, if_item["name"])
+        let m_names = if_item["method_names"]
+        write_u32(buf, len(m_names))
+        let mn = 0
+        while (mn < len(m_names)) {
+            write_str(buf, m_names[mn])
+            mn = mn + 1
+        }
+        ifc = ifc + 1
+    }
+
+    // Modules metadata
+    let modules = program["modules"]
+    write_u32(buf, len(modules))
+    let mod_i = 0
+    while (mod_i < len(modules)) {
+        let md = modules[mod_i]
+        write_str(buf, md["id"])
+        write_str(buf, md["name"])
+        write_u32(buf, md["ns_slot"])
+        write_u32(buf, md["init_slot"])
+        let slot_flag = 0
+        if (md["has_slots"]) { slot_flag = 1 }
+        write_u8(buf, slot_flag)
+        mod_i = mod_i + 1
+    }
+
+    // Functions
+    let fns = program["functions"]
+    write_u32(buf, len(fns))
+    let fn_i = 0
+    while (fn_i < len(fns)) {
+        let fn_obj = fns[fn_i]
+        write_str(buf, fn_obj["name"])
+        write_u32(buf, fn_obj["arity"])
+        write_u32(buf, fn_obj["min_arity"])
+        write_u32(buf, fn_obj["local_count"])
+        write_u32(buf, fn_obj["upvalue_count"])
+
+        let flags = 0
+        if (fn_obj["is_variadic"]) { flags = flags + 1 }
+        if (fn_obj["is_async"]) { flags = flags + 2 }
+        if (fn_obj["is_generator"]) { flags = flags + 4 }
+        if (fn_obj["is_method"]) { flags = flags + 8 }
+        write_u8(buf, flags)
+
+        write_u32(buf, fn_obj["variadic_slot"])
+        write_u32(buf, fn_obj["return_type_id"])
+
+        let l_names = fn_obj["local_names"]
+        write_u32(buf, len(l_names))
+        let ln = 0
+        while (ln < len(l_names)) {
+            write_str(buf, l_names[ln])
+            ln = ln + 1
+        }
+
+        let chunk = fn_obj["chunk"]
+        let consts = chunk["constants"]
+        write_u32(buf, len(consts))
+        let c_i = 0
+        while (c_i < len(consts)) {
+            let c_val = consts[c_i]
+            let c_ty = type(c_val)
+            if (c_ty == "null") {
+                write_u8(buf, 0)
+            } else if (c_ty == "bool") {
+                write_u8(buf, 1)
+                let bool_byte = 0
+                if (c_val) { bool_byte = 1 }
+                write_u8(buf, bool_byte)
+            } else if (c_ty == "int") {
+                write_u8(buf, 2)
+                write_i64(buf, c_val)
+            } else if (c_ty == "float") {
+                write_u8(buf, 3)
+                write_f64(buf, c_val)
+            } else if (c_ty == "string") {
+                write_u8(buf, 5)
+                write_str(buf, c_val)
+            } else {
+                write_u8(buf, 0)
+            }
+            c_i = c_i + 1
+        }
+
+        let code = chunk["code"]
+        let code_len = len(code)
+        write_u32(buf, code_len)
+        let cd = 0
+        while (cd < code_len) {
+            push(buf, code[cd])
+            cd = cd + 1
+        }
+
+        // File and location mapping
+        write_u32(buf, 1)
+        write_str(buf, fn_obj["filename"])
+
+        let locs = chunk["locations"]
+        let locs_len = len(locs)
+        write_u32(buf, locs_len)
+        let lc = 0
+        while (lc < locs_len) {
+            let packed = locs[lc]
+            let l_line = to_int(floor(packed / 1048576))
+            let l_col = packed % 1048576
+            write_u32(buf, 0)
+            write_u32(buf, l_line)
+            write_u32(buf, l_col)
+            lc = lc + 1
+        }
+
+        // Release per-function chunk data as soon as it is serialized
+        chunk["code"] = []
+        chunk["locations"] = []
+        chunk["constants"] = []
+        chunk["const_map"] = {}
+
+        fn_i = fn_i + 1
+    }
+
+    return buf
+}

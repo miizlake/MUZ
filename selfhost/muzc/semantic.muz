@@ -1,0 +1,583 @@
+// Pure-MUZ Semantic Analyzer module for the self-hosted MUZ compiler
+import "./diagnostics" as diag
+import "./bytecode" as bc
+
+fn extract_pattern_bindings(pat, out_names) {
+    if (pat == null) { return }
+    let pk = pat["kind"]
+    if (pk == "pat_bind") {
+        push(out_names, pat["name"])
+    } else if (pk == "pat_tuple" || pk == "pat_array") {
+        let elems = pat["elements"]
+        let i = 0
+        while (i < len(elems)) {
+            extract_pattern_bindings(elems[i], out_names)
+            i = i + 1
+        }
+    } else if (pk == "pat_struct" || pk == "pat_dict") {
+        let fields = pat["fields"]
+        let i = 0
+        while (i < len(fields)) {
+            extract_pattern_bindings(fields[i]["pat"], out_names)
+            i = i + 1
+        }
+    }
+}
+
+fn infer_literal_type(expr) {
+    if (expr == null) { return "any" }
+    let k = expr["kind"]
+    if (k == "literal") { return expr["val_type"] }
+    if (k == "array") { return "array" }
+    if (k == "tuple") { return "tuple" }
+    if (k == "dict") { return "dict" }
+    if (k == "range") { return "range" }
+    if (k == "struct_lit") { return expr["name"] }
+    if (k == "is_type") { return "bool" }
+    return "any"
+}
+
+fn normalize_type_name(t) {
+    if (t == "str") { return "string" }
+    return t
+}
+
+fn is_primitive_type_name(t) {
+    return t == "int" || t == "float" || t == "string" || t == "bool" ||
+           t == "null" || t == "array" || t == "dict" || t == "tuple" ||
+           t == "range" || t == "fn"
+}
+
+fn types_compatible(expected, actual) {
+    if (expected == null || expected == "any" || expected == "unknown") { return true }
+    if (actual == null || actual == "any" || actual == "unknown") { return true }
+    let e = normalize_type_name(trim(expected))
+    let a = normalize_type_name(trim(actual))
+    if (e == a) { return true }
+    if (e == "float" && a == "int") { return true }
+    if (contains(e, "?")) {
+        if (a == "null") { return true }
+        let base = replace(e, "?", "")
+        return types_compatible(base, a)
+    }
+    if (contains(e, "|")) {
+        let parts = split(e, "|")
+        let i = 0
+        while (i < len(parts)) {
+            if (types_compatible(trim(parts[i]), a)) {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+    if (is_primitive_type_name(e) && is_primitive_type_name(a)) {
+        return false
+    }
+    return true
+}
+
+export fn analyze_module(ast, filename, diag_engine, external_exports) {
+    let global_symbols = {}
+    let struct_table = {}
+    let enum_table = {}
+    let iface_table = {}
+    let exports_map = {}
+    let used_std_modules = []
+
+    let b_keys = keys(bc.BUILTIN_INDICES)
+    let bi = 0
+    while (bi < len(b_keys)) {
+        global_symbols[b_keys[bi]] = { "kind": "builtin", "name": b_keys[bi], "type": "any" }
+        bi = bi + 1
+    }
+
+    let stmts = ast["statements"]
+    let i = 0
+    let n = len(stmts)
+
+    // Pass 1: Collect top-level declarations & imports
+    while (i < n) {
+        let raw_stmt = stmts[i]
+        let is_export = false
+        let stmt = raw_stmt
+        if (stmt["kind"] == "export") {
+            is_export = true
+            stmt = stmt["decl"]
+        } else if (stmt["kind"] == "private") {
+            stmt = stmt["decl"]
+        }
+
+        let sk = stmt["kind"]
+        if (sk == "let") {
+            let sym = { "kind": "global", "name": stmt["name"], "is_const": has(stmt, "is_const") && stmt["is_const"], "type": stmt["type"] }
+            global_symbols[stmt["name"]] = sym
+            if (is_export) { exports_map[stmt["name"]] = sym }
+        } else if (sk == "let_destr") {
+            let bnames = []
+            extract_pattern_bindings(stmt["pattern"], bnames)
+            let b_i = 0
+            while (b_i < len(bnames)) {
+                let bsym = { "kind": "global", "name": bnames[b_i], "is_const": false, "type": "any" }
+                global_symbols[bnames[b_i]] = bsym
+                if (is_export) { exports_map[bnames[b_i]] = bsym }
+                b_i = b_i + 1
+            }
+        } else if (sk == "fn") {
+            let fsym = { "kind": "fn", "name": stmt["name"], "params": stmt["params"], "type": "fn", "return_type": stmt["return_type"] }
+            global_symbols[stmt["name"]] = fsym
+            if (is_export) { exports_map[stmt["name"]] = fsym }
+        } else if (sk == "struct") {
+            struct_table[stmt["name"]] = stmt
+            let ssym = { "kind": "struct", "name": stmt["name"], "type": stmt["name"] }
+            global_symbols[stmt["name"]] = ssym
+            if (is_export) { exports_map[stmt["name"]] = ssym }
+        } else if (sk == "enum") {
+            enum_table[stmt["name"]] = stmt
+            let esym = { "kind": "enum", "name": stmt["name"], "type": stmt["name"] }
+            global_symbols[stmt["name"]] = esym
+            if (is_export) { exports_map[stmt["name"]] = esym }
+        } else if (sk == "interface") {
+            iface_table[stmt["name"]] = stmt
+            let isym = { "kind": "interface", "name": stmt["name"], "type": stmt["name"] }
+            global_symbols[stmt["name"]] = isym
+            if (is_export) { exports_map[stmt["name"]] = isym }
+        } else if (sk == "import") {
+            let imp_path = stmt["path"]
+            if (bc.is_std_module(imp_path)) {
+                if (!contains(used_std_modules, imp_path)) {
+                    push(used_std_modules, imp_path)
+                }
+            } else if (len(imp_path) >= 4 && slice(imp_path, 0, 4) == "std/") {
+                diag.diag_error(diag_engine, filename, stmt["line"], stmt["col"], "Unknown standard library module '" + imp_path + "'.")
+            }
+            if (stmt["alias"] != null) {
+                global_symbols[stmt["alias"]] = { "kind": "module", "name": stmt["alias"], "path": imp_path, "type": "dict" }
+            }
+            let imps = stmt["imported_names"]
+            let j = 0
+            while (j < len(imps)) {
+                let item = imps[j]
+                let local_name = item
+                if (type(item) == "dict") {
+                    local_name = item["alias"]
+                }
+                global_symbols[local_name] = { "kind": "imported", "name": local_name, "type": "any" }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+
+    // Validate explicit interface conformances on structs
+    let s_names = keys(struct_table)
+    let si = 0
+    while (si < len(s_names)) {
+        let st = struct_table[s_names[si]]
+        let decl_ifaces = st["interfaces"]
+        let method_names = {}
+        let mi = 0
+        while (mi < len(st["methods"])) {
+            method_names[st["methods"][mi]["name"]] = true
+            mi = mi + 1
+        }
+        let ii = 0
+        while (ii < len(decl_ifaces)) {
+            let iname = decl_ifaces[ii]
+            if (has(iface_table, iname)) {
+                let iface = iface_table[iname]
+                let ims = iface["methods"]
+                let im_i = 0
+                while (im_i < len(ims)) {
+                    let req_name = ims[im_i]["name"]
+                    if (!has(method_names, req_name)) {
+                        diag.diag_error(diag_engine, filename, st["line"], st["col"],
+                            "Struct '" + st["name"] + "' does not implement method '" + req_name + "' required by interface '" + iname + "'.")
+                    }
+                    im_i = im_i + 1
+                }
+            }
+            ii = ii + 1
+        }
+        si = si + 1
+    }
+
+    // Pass 2: Scope & expression checking
+    let loop_depth = 0
+    let fn_depth = 0
+    let async_depth = 0
+
+    let make_scope = null
+    let resolve_ident = null
+    let check_expr = null
+    let check_stmt = null
+
+    make_scope = fn(parent) {
+        return {
+            "parent": parent,
+            "locals": {}
+        }
+    }
+
+    resolve_ident = fn(scope, name) {
+        let curr = scope
+        while (curr != null) {
+            if (has(curr["locals"], name)) {
+                return curr["locals"][name]
+            }
+            curr = curr["parent"]
+        }
+        if (has(global_symbols, name)) {
+            return global_symbols[name]
+        }
+        if (external_exports != null && has(external_exports, name)) {
+            return external_exports[name]
+        }
+        return null
+    }
+
+    check_expr = fn(expr, scope) {
+        if (expr == null) { return "any" }
+        let k = expr["kind"]
+
+        if (k == "literal") {
+            return expr["val_type"]
+        } else if (k == "ident") {
+            let sym = resolve_ident(scope, expr["name"])
+            if (sym == null) {
+                diag.diag_error(diag_engine, filename, expr["line"], expr["col"], "Undefined identifier '" + expr["name"] + "'.")
+                return "any"
+            }
+            if (has(sym, "type") && sym["type"] != null) {
+                return sym["type"]
+            }
+            return "any"
+        } else if (k == "binary") {
+            check_expr(expr["left"], scope)
+            check_expr(expr["right"], scope)
+            let op = expr["op"]
+            if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
+                return "bool"
+            }
+            return "any"
+        } else if (k == "unary") {
+            check_expr(expr["operand"], scope)
+            if (expr["op"] == "!") { return "bool" }
+            return "any"
+        } else if (k == "call") {
+            check_expr(expr["callee"], scope)
+            let args = expr["args"]
+            let a = 0
+            while (a < len(args)) {
+                check_expr(args[a], scope)
+                a = a + 1
+            }
+            return "any"
+        } else if (k == "index") {
+            check_expr(expr["target"], scope)
+            check_expr(expr["index"], scope)
+            return "any"
+        } else if (k == "tuple_index") {
+            check_expr(expr["target"], scope)
+            return "any"
+        } else if (k == "member") {
+            let target = expr["target"]
+            if (target["kind"] == "ident" && has(enum_table, target["name"])) {
+                let en = enum_table[target["name"]]
+                if (!contains(en["variants"], expr["field"])) {
+                    diag.diag_error(diag_engine, filename, expr["line"], expr["col"],
+                        "Enum '" + target["name"] + "' has no variant '" + expr["field"] + "'.")
+                }
+                return target["name"]
+            }
+            check_expr(target, scope)
+            return "any"
+        } else if (k == "opt_member") {
+            check_expr(expr["target"], scope)
+            if (has(expr, "index")) { check_expr(expr["index"], scope) }
+            if (has(expr, "args")) {
+                let oa = 0
+                while (oa < len(expr["args"])) {
+                    check_expr(expr["args"][oa], scope)
+                    oa = oa + 1
+                }
+            }
+            return "any"
+        } else if (k == "is_type") {
+            check_expr(expr["expr"], scope)
+            return "bool"
+        } else if (k == "cast") {
+            check_expr(expr["expr"], scope)
+            return expr["type_name"]
+        } else if (k == "assign") {
+            check_expr(expr["target"], scope)
+            let vty = check_expr(expr["value"], scope)
+            if (expr["target"]["kind"] == "ident") {
+                let sym = resolve_ident(scope, expr["target"]["name"])
+                if (sym != null && has(sym, "is_const") && sym["is_const"]) {
+                    diag.diag_error(diag_engine, filename, expr["line"], expr["col"],
+                        "Cannot reassign constant '" + expr["target"]["name"] + "'.")
+                }
+            }
+            return vty
+        } else if (k == "array" || k == "tuple") {
+            let elems = expr["elements"]
+            let e = 0
+            while (e < len(elems)) {
+                check_expr(elems[e], scope)
+                e = e + 1
+            }
+            return k
+        } else if (k == "dict") {
+            let entries = expr["entries"]
+            let e = 0
+            while (e < len(entries)) {
+                check_expr(entries[e]["key"], scope)
+                check_expr(entries[e]["val"], scope)
+                e = e + 1
+            }
+            return "dict"
+        } else if (k == "coalesce") {
+            check_expr(expr["left"], scope)
+            check_expr(expr["right"], scope)
+            return "any"
+        } else if (k == "range") {
+            check_expr(expr["start"], scope)
+            check_expr(expr["end"], scope)
+            return "range"
+        } else if (k == "yield") {
+            if (fn_depth == 0) {
+                diag.diag_error(diag_engine, filename, expr["line"], expr["col"], "'yield' can only be used inside a function.")
+            }
+            if (expr["value"] != null) {
+                check_expr(expr["value"], scope)
+            }
+            return "any"
+        } else if (k == "await") {
+            check_expr(expr["value"], scope)
+            return "any"
+        } else if (k == "closure") {
+            let fn_scope = make_scope(scope)
+            let params = expr["params"]
+            let p = 0
+            while (p < len(params)) {
+                if (params[p]["default"] != null) {
+                    check_expr(params[p]["default"], scope)
+                }
+                fn_scope["locals"][params[p]["name"]] = { "kind": "local", "name": params[p]["name"], "type": params[p]["type"] }
+                p = p + 1
+            }
+            fn_depth = fn_depth + 1
+            if (has(expr, "is_async") && expr["is_async"]) { async_depth = async_depth + 1 }
+            let saved_loop = loop_depth
+            loop_depth = 0
+            check_stmt(expr["body"], fn_scope)
+            loop_depth = saved_loop
+            if (has(expr, "is_async") && expr["is_async"]) { async_depth = async_depth - 1 }
+            fn_depth = fn_depth - 1
+            return "fn"
+        } else if (k == "struct_lit") {
+            if (!has(struct_table, expr["name"])) {
+                diag.diag_error(diag_engine, filename, expr["line"], expr["col"], "Unknown struct '" + expr["name"] + "'.")
+            }
+            let fields = expr["fields"]
+            let f = 0
+            while (f < len(fields)) {
+                check_expr(fields[f]["val"], scope)
+                f = f + 1
+            }
+            return expr["name"]
+        } else if (k == "match") {
+            check_expr(expr["target"], scope)
+            let arms = expr["arms"]
+            let arm_i = 0
+            while (arm_i < len(arms)) {
+                let arm = arms[arm_i]
+                let arm_scope = make_scope(scope)
+                let bnames = []
+                extract_pattern_bindings(arm["pattern"], bnames)
+                let bi2 = 0
+                while (bi2 < len(bnames)) {
+                    arm_scope["locals"][bnames[bi2]] = { "kind": "local", "name": bnames[bi2], "type": "any" }
+                    bi2 = bi2 + 1
+                }
+                if (arm["guard"] != null) {
+                    check_expr(arm["guard"], arm_scope)
+                }
+                if (arm["body"] != null) {
+                    if (arm["body"]["kind"] == "block") {
+                        check_stmt(arm["body"], arm_scope)
+                    } else {
+                        check_expr(arm["body"], arm_scope)
+                    }
+                }
+                arm_i = arm_i + 1
+            }
+            return "any"
+        }
+        return "any"
+    }
+
+    check_stmt = fn(stmt, scope) {
+        if (stmt == null) { return }
+        let k = stmt["kind"]
+
+        if (k == "block") {
+            let block_scope = make_scope(scope)
+            let body_stmts = stmt["stmts"]
+            // Hoist nested fn declarations within block
+            let hi = 0
+            while (hi < len(body_stmts)) {
+                if (body_stmts[hi]["kind"] == "fn") {
+                    block_scope["locals"][body_stmts[hi]["name"]] = { "kind": "fn", "name": body_stmts[hi]["name"], "type": "fn" }
+                }
+                hi = hi + 1
+            }
+            let b = 0
+            while (b < len(body_stmts)) {
+                check_stmt(body_stmts[b], block_scope)
+                b = b + 1
+            }
+        } else if (k == "let") {
+            let init_ty = "any"
+            if (stmt["init"] != null) {
+                init_ty = check_expr(stmt["init"], scope)
+                if (init_ty == "any") { init_ty = infer_literal_type(stmt["init"]) }
+            }
+            if (stmt["type"] != null && stmt["init"] != null) {
+                if (!types_compatible(stmt["type"], init_ty)) {
+                    diag.diag_error(diag_engine, filename, stmt["line"], stmt["col"],
+                        "Type mismatch for '" + stmt["name"] + "': expected '" + stmt["type"] + "', got '" + init_ty + "'.")
+                }
+            }
+            scope["locals"][stmt["name"]] = {
+                "kind": "local",
+                "name": stmt["name"],
+                "is_const": has(stmt, "is_const") && stmt["is_const"],
+                "type": stmt["type"]
+            }
+        } else if (k == "let_destr") {
+            check_expr(stmt["init"], scope)
+            let bnames = []
+            extract_pattern_bindings(stmt["pattern"], bnames)
+            let bi2 = 0
+            while (bi2 < len(bnames)) {
+                scope["locals"][bnames[bi2]] = { "kind": "local", "name": bnames[bi2], "type": "any" }
+                bi2 = bi2 + 1
+            }
+        } else if (k == "fn") {
+            let fn_scope = make_scope(scope)
+            let params = stmt["params"]
+            let p = 0
+            while (p < len(params)) {
+                if (params[p]["default"] != null) {
+                    check_expr(params[p]["default"], scope)
+                }
+                fn_scope["locals"][params[p]["name"]] = { "kind": "local", "name": params[p]["name"], "type": params[p]["type"] }
+                p = p + 1
+            }
+            fn_depth = fn_depth + 1
+            if (has(stmt, "is_async") && stmt["is_async"]) { async_depth = async_depth + 1 }
+            let saved_loop = loop_depth
+            loop_depth = 0
+            check_stmt(stmt["body"], fn_scope)
+            loop_depth = saved_loop
+            if (has(stmt, "is_async") && stmt["is_async"]) { async_depth = async_depth - 1 }
+            fn_depth = fn_depth - 1
+        } else if (k == "struct") {
+            let fields = stmt["fields"]
+            let fi = 0
+            while (fi < len(fields)) {
+                if (fields[fi]["default"] != null) {
+                    check_expr(fields[fi]["default"], scope)
+                }
+                fi = fi + 1
+            }
+            let methods = stmt["methods"]
+            let mi = 0
+            while (mi < len(methods)) {
+                check_stmt(methods[mi], scope)
+                mi = mi + 1
+            }
+        } else if (k == "if") {
+            check_expr(stmt["cond"], scope)
+            check_stmt(stmt["then_branch"], scope)
+            if (stmt["else_branch"] != null) {
+                check_stmt(stmt["else_branch"], scope)
+            }
+        } else if (k == "while") {
+            check_expr(stmt["cond"], scope)
+            loop_depth = loop_depth + 1
+            check_stmt(stmt["body"], scope)
+            loop_depth = loop_depth - 1
+        } else if (k == "for_in") {
+            check_expr(stmt["iter_expr"], scope)
+            let for_scope = make_scope(scope)
+            if (stmt["destr_pat"] != null) {
+                let bnames = []
+                extract_pattern_bindings(stmt["destr_pat"], bnames)
+                let bi2 = 0
+                while (bi2 < len(bnames)) {
+                    for_scope["locals"][bnames[bi2]] = { "kind": "local", "name": bnames[bi2], "type": "any" }
+                    bi2 = bi2 + 1
+                }
+            } else {
+                for_scope["locals"][stmt["var_name"]] = { "kind": "local", "name": stmt["var_name"], "type": "any" }
+            }
+            loop_depth = loop_depth + 1
+            check_stmt(stmt["body"], for_scope)
+            loop_depth = loop_depth - 1
+        } else if (k == "break" || k == "continue") {
+            if (loop_depth == 0) {
+                diag.diag_error(diag_engine, filename, stmt["line"], stmt["col"],
+                    "'" + k + "' can only be used inside a loop.")
+            }
+        } else if (k == "return") {
+            if (fn_depth == 0) {
+                diag.diag_error(diag_engine, filename, stmt["line"], stmt["col"], "'return' can only be used inside a function.")
+            }
+            if (stmt["value"] != null) {
+                check_expr(stmt["value"], scope)
+            }
+        } else if (k == "throw") {
+            check_expr(stmt["value"], scope)
+        } else if (k == "try") {
+            check_stmt(stmt["body"], scope)
+            if (stmt["catch_body"] != null) {
+                let catch_scope = make_scope(scope)
+                if (stmt["catch_var"] != null) {
+                    catch_scope["locals"][stmt["catch_var"]] = { "kind": "local", "name": stmt["catch_var"], "type": "any" }
+                }
+                check_stmt(stmt["catch_body"], catch_scope)
+            }
+            if (stmt["finally_body"] != null) {
+                check_stmt(stmt["finally_body"], scope)
+            }
+        } else if (k == "expr_stmt") {
+            check_expr(stmt["expr"], scope)
+        } else if (k == "export" || k == "private") {
+            check_stmt(stmt["decl"], scope)
+        }
+    }
+
+    let top_scope = make_scope(null)
+    i = 0
+    while (i < n) {
+        check_stmt(stmts[i], top_scope)
+        i = i + 1
+    }
+
+    return {
+        "ok": !diag.diag_has_errors(diag_engine),
+        "globals": global_symbols,
+        "exports": exports_map,
+        "structs": struct_table,
+        "enums": enum_table,
+        "interfaces": iface_table,
+        "used_std_modules": used_std_modules
+    }
+}
+
+export fn analyze_program(ast, filename, diag_engine) {
+    return analyze_module(ast, filename, diag_engine, null)
+}

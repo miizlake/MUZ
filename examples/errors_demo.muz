@@ -1,0 +1,8 @@
+// Diagnostic test file (contains intentional semantic errors)
+// Try: muz check examples/errors_demo.muz
+
+const VERSION = "0.1.0"
+VERSION = "0.2.0"
+
+let x = total + 10
+say(x)

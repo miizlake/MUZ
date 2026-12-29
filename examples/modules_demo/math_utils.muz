@@ -1,0 +1,22 @@
+// Reusable geometry and numeric helpers module for MUZ 0.3.0
+import { PI, hypot } from "std/math"
+
+private fn clamp_positive(v) {
+    if (v < 0) {
+        return 0
+    }
+    return v
+}
+
+export fn circle_area(radius) {
+    let r = clamp_positive(radius)
+    return PI * r * r
+}
+
+export fn distance(x1, y1, x2, y2) {
+    let dx = x2 - x1
+    let dy = y2 - y1
+    return hypot(dx, dy)
+}
+
+export const MODULE_NAME = "math_utils"

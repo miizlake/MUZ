@@ -1,0 +1,190 @@
+// Pure-MUZ Self-Hosted Compiler Driver (muzc)
+// Independently implements Lexer -> Parser -> Module Resolver -> Semantic Analyzer -> Bytecode Compiler -> MUZBC001 Serializer.
+// Does NOT delegate compilation to the C++ compiler.
+import "std/env" as env
+import "std/fs" as fs
+import "./diagnostics" as diag
+import "./modules" as mod
+import "./semantic" as sem
+import "./bytecode" as bc
+import "./compiler" as comp
+
+const MUZC_VERSION = "0.9.4"
+
+fn print_usage() {
+    print("MUZ Self-Hosted Compiler (muzc) v" + MUZC_VERSION + "\n")
+    print("Usage: muzc <input.muz> [-o <output.mbc>] [-I <dir>] [--check] [--version] [--tokens] [--ast] [--bytecode]\n")
+}
+
+fn compile_file_pipeline(input_file, output_file, search_paths, check_only, dump_tokens, dump_ast, dump_bytecode) {
+    let diag_engine = diag.make_diag_engine()
+
+    if (!fs.exists(input_file)) {
+        diag.diag_error(diag_engine, input_file, 1, 1, "Input file does not exist: '" + input_file + "'.")
+        print(diag.diag_format_all(diag_engine) + "\n")
+        return false
+    }
+
+    // Load entry module and all transitive module dependencies in topological order
+    let module_tree = mod.load_module_tree(input_file, search_paths, diag_engine)
+    if (diag.diag_has_errors(diag_engine)) {
+        print(diag.diag_format_all(diag_engine) + "\n")
+        return false
+    }
+
+    if (len(module_tree) == 0) {
+        diag.diag_error(diag_engine, input_file, 1, 1, "No modules loaded.")
+        print(diag.diag_format_all(diag_engine) + "\n")
+        return false
+    }
+
+    if (dump_ast) {
+        let ai = 0
+        while (ai < len(module_tree)) {
+            let m = module_tree[ai]
+            print("=== AST: " + m["path"] + " (" + to_str(len(m["ast"]["statements"])) + " top-level statements) ===\n")
+            ai = ai + 1
+        }
+    }
+
+    // Semantic analysis per module in topological dependency order
+    let sem_infos = []
+    let exports_by_path = {}
+    let mi = 0
+    while (mi < len(module_tree)) {
+        let m = module_tree[mi]
+        let external_exports = {}
+        let stmts = m["ast"]["statements"]
+        let si = 0
+        while (si < len(stmts)) {
+            let st = stmts[si]
+            if (st["kind"] == "import") {
+                let imp_path = st["path"]
+                let res_path = imp_path
+                if (has(m["imports"], imp_path)) {
+                    res_path = m["imports"][imp_path]
+                }
+                if (has(exports_by_path, res_path)) {
+                    let mod_ex = exports_by_path[res_path]
+                    let names = st["imported_names"]
+                    let ni = 0
+                    while (ni < len(names)) {
+                        let item = names[ni]
+                        let orig = item["name"]
+                        let alias_n = item["alias"]
+                        if (has(mod_ex, orig)) {
+                            external_exports[alias_n] = mod_ex[orig]
+                        } else {
+                            diag.diag_error(diag_engine, m["path"], st["line"], st["col"],
+                                "Module '" + imp_path + "' does not export '" + orig + "'.")
+                        }
+                        ni = ni + 1
+                    }
+                }
+            }
+            si = si + 1
+        }
+
+        let sinfo = sem.analyze_module(m["ast"], m["path"], diag_engine, external_exports)
+        exports_by_path[m["path"]] = sinfo["exports"]
+        push(sem_infos, sinfo)
+        mi = mi + 1
+    }
+
+    if (diag.diag_has_errors(diag_engine)) {
+        print(diag.diag_format_all(diag_engine) + "\n")
+        return false
+    }
+
+    if (check_only) {
+        return true
+    }
+
+    // Bytecode compilation across all linked modules
+    let bytecode_prog = comp.compile_linked_modules(module_tree, sem_infos, diag_engine)
+    module_tree = null
+    sem_infos = null
+    if (diag.diag_has_errors(diag_engine)) {
+        print(diag.diag_format_all(diag_engine) + "\n")
+        return false
+    }
+
+    if (dump_bytecode) {
+        print("Functions: " + to_str(len(bytecode_prog["functions"])) +
+              ", Globals: " + to_str(bytecode_prog["global_count"]) +
+              ", Modules: " + to_str(len(bytecode_prog["modules"])) + "\n")
+    }
+
+    // Serialize to canonical MUZBC001 binary bytecode format
+    let bytecode_bytes = bc.serialize_program(bytecode_prog)
+    bytecode_prog = null
+
+    if (output_file != null && output_file != "") {
+        fs.write_bytes(output_file, bytecode_bytes)
+    }
+
+    return true
+}
+
+let args = env.args()
+
+if (len(args) == 0) {
+    print_usage()
+    env.exit(0)
+} else {
+    let input_file = null
+    let output_file = null
+    let search_paths = []
+    let check_only = false
+    let dump_tokens = false
+    let dump_ast = false
+    let dump_bytecode = false
+    let show_info = false
+
+    let i = 0
+    while (i < len(args)) {
+        let arg = args[i]
+        if (arg == "-h" || arg == "--help") {
+            print_usage()
+            env.exit(0)
+        } else if (arg == "--version" || arg == "-v") {
+            print("muzc " + MUZC_VERSION + "\n")
+            env.exit(0)
+        } else if (arg == "--check") {
+            check_only = true
+        } else if (arg == "-o" && i + 1 < len(args)) {
+            i = i + 1
+            output_file = args[i]
+        } else if (arg == "-I" && i + 1 < len(args)) {
+            i = i + 1
+            push(search_paths, args[i])
+        } else if (arg == "--tokens") {
+            dump_tokens = true
+        } else if (arg == "--ast") {
+            dump_ast = true
+        } else if (arg == "--bytecode") {
+            dump_bytecode = true
+        } else if (arg == "--info") {
+            show_info = true
+        } else if (input_file == null) {
+            input_file = arg
+        }
+        i = i + 1
+    }
+
+    if (show_info) {
+        print("muzc " + MUZC_VERSION + " (pure-MUZ self-hosted compiler)\n")
+        env.exit(0)
+    } else if (input_file == null) {
+        print("Error: No input file specified.\n")
+        print_usage()
+        env.exit(1)
+    } else {
+        let ok = compile_file_pipeline(input_file, output_file, search_paths, check_only, dump_tokens, dump_ast, dump_bytecode)
+        if (ok) {
+            env.exit(0)
+        } else {
+            env.exit(2)
+        }
+    }
+}

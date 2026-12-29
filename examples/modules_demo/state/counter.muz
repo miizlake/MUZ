@@ -1,0 +1,19 @@
+// Shared mutable module state & closures example
+let count = 0
+
+fn next() {
+    count += 1
+    return count
+}
+
+fn current() {
+    return count
+}
+
+fn make_offset_reader(offset) {
+    return fn() {
+        return count + offset
+    }
+}
+
+export { count, next, current, make_offset_reader }

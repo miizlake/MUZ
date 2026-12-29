@@ -1,0 +1,1325 @@
+// Pure-MUZ Bytecode Compiler for the self-hosted MUZ compiler
+// Emits canonical MUZBC001 bytecode compatible with the C++ VirtualMachine and validator.
+import "./bytecode" as bc
+import "./diagnostics" as diag
+
+fn body_contains_yield(node) {
+    if (node == null || type(node) != "dict" || !has(node, "kind")) {
+        return false
+    }
+    let k = node["kind"]
+    if (k == "yield") { return true }
+    if (k == "fn" || k == "closure") { return false }
+    let ks = keys(node)
+    let i = 0
+    while (i < len(ks)) {
+        let v = node[ks[i]]
+        let vt = type(v)
+        if (vt == "dict") {
+            if (body_contains_yield(v)) { return true }
+        } else if (vt == "array") {
+            let j = 0
+            while (j < len(v)) {
+                if (body_contains_yield(v[j])) { return true }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn find_enum_def(mod_info, name) {
+    if (has(mod_info["enums"], name)) {
+        return mod_info["enums"][name]
+    }
+    return null
+}
+
+export fn compile_linked_modules(modules, sem_infos, diag_engine) {
+    let functions = []
+    let global_names = []
+    let types = []
+    let structs = []
+    let enums = []
+    let interfaces = []
+    let module_metas = []
+
+    let std_ns_slots = {}
+    let mod_ns_slots = {}
+    let mod_global_slots = {} // mod_path -> { name: slot }
+    let mod_exports = {}      // mod_path -> { name: slot }
+    let mod_std_imports = {}  // mod_path -> { local_name: ["fn", idx] | ["const_f", val] }
+
+    let struct_id_map = {}      // name -> type_id (global per program)
+    let struct_def_map = {}     // type_id -> struct ast
+    let struct_meta_idx = {}    // type_id -> index in structs[]
+    let enum_id_map = {}        // name -> type_id
+    let enum_variant_map = {}   // name -> { variant: idx }
+    let next_type_id = 1
+
+    let alloc_global = fn(name) {
+        let slot = len(global_names)
+        push(global_names, name)
+        return slot
+    }
+
+    // 1. Collect all used std/* modules across all loaded modules
+    let used_std_list = []
+    let mi = 0
+    while (mi < len(modules)) {
+        let si = sem_infos[mi]
+        let ulist = si["used_std_modules"]
+        let ui = 0
+        while (ui < len(ulist)) {
+            let sname = ulist[ui]
+            if (!has(std_ns_slots, sname)) {
+                std_ns_slots[sname] = alloc_global(sname)
+                push(used_std_list, sname)
+            }
+            ui = ui + 1
+        }
+        mi = mi + 1
+    }
+
+    // 2. Allocate module namespace dicts and register nominal types (structs, enums, interfaces)
+    mi = 0
+    while (mi < len(modules)) {
+        let m = modules[mi]
+        let mp = m["path"]
+        let si = sem_infos[mi]
+        let ns_slot = alloc_global(m["id"] + "__ns")
+        let init_slot = alloc_global(m["id"] + "__init")
+        mod_ns_slots[mp] = ns_slot
+        mod_global_slots[mp] = {}
+        mod_exports[mp] = {}
+        mod_std_imports[mp] = {}
+        push(module_metas, {
+            "id": m["id"],
+            "name": mp,
+            "ns_slot": ns_slot,
+            "init_slot": init_slot,
+            "has_slots": true
+        })
+
+        // Register structs
+        let skeys = keys(si["structs"])
+        let s_i = 0
+        while (s_i < len(skeys)) {
+            let sname = skeys[s_i]
+            let s_ast = si["structs"][sname]
+            let tid = next_type_id
+            next_type_id = next_type_id + 1
+            struct_id_map[sname] = tid
+            struct_def_map[tid] = s_ast
+
+            let f_names = []
+            let f_types = []
+            let fields = s_ast["fields"]
+            let fi = 0
+            while (fi < len(fields)) {
+                push(f_names, fields[fi]["name"])
+                push(f_types, 0)
+                fi = fi + 1
+            }
+            let s_idx = len(structs)
+            struct_meta_idx[tid] = s_idx
+            push(structs, {
+                "type_id": tid,
+                "name": sname,
+                "field_names": f_names,
+                "field_types": f_types,
+                "methods": [],
+                "interface_ids": []
+            })
+            s_i = s_i + 1
+        }
+
+        // Register enums
+        let ekeys = keys(si["enums"])
+        let e_i = 0
+        while (e_i < len(ekeys)) {
+            let ename = ekeys[e_i]
+            let e_ast = si["enums"][ename]
+            let tid = next_type_id
+            next_type_id = next_type_id + 1
+            enum_id_map[ename] = tid
+            let vmap = {}
+            let vnames = e_ast["variants"]
+            let vi = 0
+            while (vi < len(vnames)) {
+                vmap[vnames[vi]] = vi
+                vi = vi + 1
+            }
+            enum_variant_map[ename] = vmap
+            push(enums, {
+                "type_id": tid,
+                "name": ename,
+                "variants": vnames
+            })
+            e_i = e_i + 1
+        }
+
+        // Register interfaces
+        let ikeys = keys(si["interfaces"])
+        let i_i = 0
+        while (i_i < len(ikeys)) {
+            let iname = ikeys[i_i]
+            let i_ast = si["interfaces"][iname]
+            let tid = next_type_id
+            next_type_id = next_type_id + 1
+            let mnames = []
+            let ims = i_ast["methods"]
+            let ii = 0
+            while (ii < len(ims)) {
+                push(mnames, ims[ii]["name"])
+                ii = ii + 1
+            }
+            push(interfaces, {
+                "type_id": tid,
+                "name": iname,
+                "method_names": mnames
+            })
+            i_i = i_i + 1
+        }
+
+        mi = mi + 1
+    }
+
+    // 3. Allocate global slots for top-level vars/fns/imports in every module
+    mi = 0
+    while (mi < len(modules)) {
+        let m = modules[mi]
+        let mp = m["path"]
+        let gmap = mod_global_slots[mp]
+        let emap = mod_exports[mp]
+        let stmts = m["ast"]["statements"]
+        let si_idx = 0
+        while (si_idx < len(stmts)) {
+            let raw_s = stmts[si_idx]
+            let is_exp = false
+            let st = raw_s
+            if (st["kind"] == "export") {
+                is_exp = true
+                st = st["decl"]
+            } else if (st["kind"] == "private") {
+                st = st["decl"]
+            }
+            let sk = st["kind"]
+            if (sk == "let" || sk == "fn") {
+                let sname = st["name"]
+                if (!has(gmap, sname)) {
+                    gmap[sname] = alloc_global(m["id"] + "__" + sname)
+                }
+                if (is_exp) {
+                    emap[sname] = gmap[sname]
+                }
+            } else if (sk == "import") {
+                let imp_path = st["path"]
+                let res_target = imp_path
+                if (has(m["imports"], imp_path)) {
+                    res_target = m["imports"][imp_path]
+                }
+                if (st["alias"] != null) {
+                    let al = st["alias"]
+                    if (bc.is_std_module(res_target)) {
+                        gmap[al] = std_ns_slots[res_target]
+                    } else if (has(mod_ns_slots, res_target)) {
+                        gmap[al] = mod_ns_slots[res_target]
+                    }
+                }
+                let imps = st["imported_names"]
+                let j = 0
+                while (j < len(imps)) {
+                    let item = imps[j]
+                    let orig = item["name"]
+                    let local_n = item["alias"]
+                    if (bc.is_std_module(res_target)) {
+                        let members = bc.STD_MODULES[res_target]
+                        let mi2 = 0
+                        while (mi2 < len(members)) {
+                            if (members[mi2][0] == orig) {
+                                mod_std_imports[mp][local_n] = [members[mi2][1], members[mi2][2]]
+                                break
+                            }
+                            mi2 = mi2 + 1
+                        }
+                    } else if (has(mod_exports, res_target) && has(mod_exports[res_target], orig)) {
+                        gmap[local_n] = mod_exports[res_target][orig]
+                    }
+                    j = j + 1
+                }
+            }
+            si_idx = si_idx + 1
+        }
+        mi = mi + 1
+    }
+
+    // Reserve index 0 for <script>
+    push(functions, null)
+
+    let make_fn_ctx = fn(name, filename, is_async, is_gen, is_method, parent_ctx) {
+        return {
+            "name": name,
+            "filename": filename,
+            "is_async": is_async,
+            "is_generator": is_gen,
+            "is_variadic": false,
+            "is_method": is_method,
+            "arity": 0,
+            "min_arity": 0,
+            "variadic_slot": 0,
+            "return_type_id": 0,
+            "locals": [],
+            "local_names": [],
+            "upvalues": [],
+            "chunk": bc.make_chunk(),
+            "scope_depth": 0,
+            "parent": parent_ctx,
+            "loop_stack": []
+        }
+    }
+
+    let add_local = fn(fn_ctx, name) {
+        let slot = len(fn_ctx["locals"])
+        push(fn_ctx["locals"], {
+            "name": name,
+            "depth": fn_ctx["scope_depth"],
+            "slot": slot,
+            "alive": true
+        })
+        push(fn_ctx["local_names"], name)
+        return slot
+    }
+
+    let resolve_local = fn(fn_ctx, name) {
+        let i = len(fn_ctx["locals"]) - 1
+        while (i >= 0) {
+            let loc = fn_ctx["locals"][i]
+            if (loc["alive"] && loc["name"] == name) {
+                return loc["slot"]
+            }
+            i = i - 1
+        }
+        return -1
+    }
+
+    let add_upvalue = fn(fn_ctx, is_local, slot) {
+        let uvs = fn_ctx["upvalues"]
+        let i = 0
+        while (i < len(uvs)) {
+            if (uvs[i]["is_local"] == is_local && uvs[i]["slot"] == slot) {
+                return i
+            }
+            i = i + 1
+        }
+        push(uvs, { "is_local": is_local, "slot": slot })
+        return len(uvs) - 1
+    }
+
+    let resolve_upvalue = null
+    resolve_upvalue = fn(fn_ctx, name) {
+        if (fn_ctx["parent"] == null) {
+            return -1
+        }
+        let ls = resolve_local(fn_ctx["parent"], name)
+        if (ls >= 0) {
+            return add_upvalue(fn_ctx, 1, ls)
+        }
+        let puv = resolve_upvalue(fn_ctx["parent"], name)
+        if (puv >= 0) {
+            return add_upvalue(fn_ctx, 0, puv)
+        }
+        return -1
+    }
+
+    let current_mod_path = ""
+    let current_file = ""
+
+    let emit_push_const = fn(chunk, val, line, col) {
+        let idx = bc.add_constant(chunk, val)
+        bc.emit_op(chunk, bc.OP_PUSH_CONST, line, col)
+        bc.emit_u32(chunk, idx, line, col)
+    }
+
+    let emit_std_ns_init = fn(chunk, sname, ns_slot) {
+        let members = bc.STD_MODULES[sname]
+        let i = 0
+        while (i < len(members)) {
+            let m = members[i]
+            emit_push_const(chunk, m[0], 1, 1)
+            if (m[1] == "const_f") {
+                emit_push_const(chunk, m[2], 1, 1)
+            } else {
+                bc.emit_op(chunk, bc.OP_LOAD_BUILTIN, 1, 1)
+                bc.emit_u32(chunk, m[2], 1, 1)
+            }
+            i = i + 1
+        }
+        bc.emit_op(chunk, bc.OP_BUILD_DICT, 1, 1)
+        bc.emit_u32(chunk, len(members), 1, 1)
+        bc.emit_op(chunk, bc.OP_STORE_GLOBAL, 1, 1)
+        bc.emit_u32(chunk, ns_slot, 1, 1)
+        bc.emit_op(chunk, bc.OP_POP, 1, 1)
+    }
+
+    let emit_load_name = fn(name, fn_ctx, line, col) {
+        let chunk = fn_ctx["chunk"]
+        let ls = resolve_local(fn_ctx, name)
+        if (ls >= 0) {
+            bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+            bc.emit_u32(chunk, ls, line, col)
+            return
+        }
+        let uvs = resolve_upvalue(fn_ctx, name)
+        if (uvs >= 0) {
+            bc.emit_op(chunk, bc.OP_LOAD_UPVALUE, line, col)
+            bc.emit_u32(chunk, uvs, line, col)
+            return
+        }
+        let gmap = mod_global_slots[current_mod_path]
+        if (has(gmap, name)) {
+            bc.emit_op(chunk, bc.OP_LOAD_GLOBAL, line, col)
+            bc.emit_u32(chunk, gmap[name], line, col)
+            return
+        }
+        let simps = mod_std_imports[current_mod_path]
+        if (has(simps, name)) {
+            let entry = simps[name]
+            if (entry[0] == "const_f") {
+                emit_push_const(chunk, entry[1], line, col)
+            } else {
+                bc.emit_op(chunk, bc.OP_LOAD_BUILTIN, line, col)
+                bc.emit_u32(chunk, entry[1], line, col)
+            }
+            return
+        }
+        if (has(bc.BUILTIN_INDICES, name)) {
+            bc.emit_op(chunk, bc.OP_LOAD_BUILTIN, line, col)
+            bc.emit_u32(chunk, bc.BUILTIN_INDICES[name], line, col)
+            return
+        }
+        // Fallback: allocate global slot cleanly
+        let gs = alloc_global(name)
+        gmap[name] = gs
+        bc.emit_op(chunk, bc.OP_LOAD_GLOBAL, line, col)
+        bc.emit_u32(chunk, gs, line, col)
+    }
+
+    let emit_store_name = fn(name, fn_ctx, line, col) {
+        let chunk = fn_ctx["chunk"]
+        let ls = resolve_local(fn_ctx, name)
+        if (ls >= 0) {
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, ls, line, col)
+            return
+        }
+        let uvs = resolve_upvalue(fn_ctx, name)
+        if (uvs >= 0) {
+            bc.emit_op(chunk, bc.OP_STORE_UPVALUE, line, col)
+            bc.emit_u32(chunk, uvs, line, col)
+            return
+        }
+        let gmap = mod_global_slots[current_mod_path]
+        if (!has(gmap, name)) {
+            gmap[name] = alloc_global(name)
+        }
+        bc.emit_op(chunk, bc.OP_STORE_GLOBAL, line, col)
+        bc.emit_u32(chunk, gmap[name], line, col)
+    }
+
+    let emit_bin_op = fn(chunk, op, line, col) {
+        if (op == "+" || op == "+=") { bc.emit_op(chunk, bc.OP_ADD, line, col) }
+        else if (op == "-" || op == "-=") { bc.emit_op(chunk, bc.OP_SUB, line, col) }
+        else if (op == "*" || op == "*=") { bc.emit_op(chunk, bc.OP_MUL, line, col) }
+        else if (op == "/" || op == "/=") { bc.emit_op(chunk, bc.OP_DIV, line, col) }
+        else if (op == "%") { bc.emit_op(chunk, bc.OP_MOD, line, col) }
+        else if (op == "==") { bc.emit_op(chunk, bc.OP_EQUAL, line, col) }
+        else if (op == "!=") { bc.emit_op(chunk, bc.OP_NOT_EQUAL, line, col) }
+        else if (op == "<") { bc.emit_op(chunk, bc.OP_LESS, line, col) }
+        else if (op == "<=") { bc.emit_op(chunk, bc.OP_LESS_EQUAL, line, col) }
+        else if (op == ">") { bc.emit_op(chunk, bc.OP_GREATER, line, col) }
+        else if (op == ">=") { bc.emit_op(chunk, bc.OP_GREATER_EQUAL, line, col) }
+    }
+
+    let compile_expr = null
+    let compile_stmt = null
+    let compile_function = null
+    let compile_match = null
+    let compile_bind_pattern = null
+    let compile_match_pattern_test = null
+
+    let encode_simple_type_desc = fn(type_str) {
+        let is_opt = false
+        let base = type_str
+        if (contains(base, "?")) {
+            is_opt = true
+            base = trim(replace(base, "?", ""))
+        }
+        let kind = bc.TY_ANY
+        let nom_id = 0
+        if (base == "any") { kind = bc.TY_ANY }
+        else if (base == "unknown") { kind = bc.TY_UNKNOWN }
+        else if (base == "null") { kind = bc.TY_NULL }
+        else if (base == "bool") { kind = bc.TY_BOOL }
+        else if (base == "int") { kind = bc.TY_INT }
+        else if (base == "float") { kind = bc.TY_FLOAT }
+        else if (base == "string") { kind = bc.TY_STRING }
+        else if (base == "array" || (len(base) >= 5 && slice(base, 0, 5) == "Array")) { kind = bc.TY_ARRAY }
+        else if (base == "dict" || (len(base) >= 4 && slice(base, 0, 4) == "Dict")) { kind = bc.TY_DICT }
+        else if (base == "tuple") { kind = bc.TY_TUPLE }
+        else if (base == "fn") { kind = bc.TY_FUNCTION }
+        else if (has(struct_id_map, base)) { kind = bc.TY_STRUCT; nom_id = struct_id_map[base] }
+        else if (has(enum_id_map, base)) { kind = bc.TY_ENUM; nom_id = enum_id_map[base] }
+
+        let base_idx = len(types)
+        push(types, { "kind": kind, "nominal_id": nom_id, "display_name": base, "child_ids": [] })
+        if (!is_opt) {
+            return base_idx
+        }
+        let opt_idx = len(types)
+        push(types, { "kind": bc.TY_OPTIONAL, "nominal_id": 0, "display_name": type_str, "child_ids": [base_idx] })
+        return opt_idx
+    }
+
+    compile_bind_pattern = fn(pat, fn_ctx, line, col) {
+        let chunk = fn_ctx["chunk"]
+        let pk = pat["kind"]
+        if (pk == "pat_wildcard") {
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+        } else if (pk == "pat_bind") {
+            let bname = pat["name"]
+            if (fn_ctx["parent"] == null && fn_ctx["scope_depth"] == 0) {
+                emit_store_name(bname, fn_ctx, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+            } else {
+                let slot = add_local(fn_ctx, bname)
+                bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+                bc.emit_u32(chunk, slot, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+            }
+        } else if (pk == "pat_tuple" || pk == "pat_array") {
+            let elems = pat["elements"]
+            if (pk == "pat_tuple") {
+                bc.emit_op(chunk, bc.OP_UNPACK_TUPLE, line, col)
+            } else {
+                bc.emit_op(chunk, bc.OP_UNPACK_ARRAY, line, col)
+            }
+            bc.emit_u32(chunk, len(elems), line, col)
+            let tmp = add_local(fn_ctx, "<unpack>")
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, tmp, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            let i = 0
+            while (i < len(elems)) {
+                bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+                bc.emit_u32(chunk, tmp, line, col)
+                bc.emit_op(chunk, bc.OP_TUPLE_GET, line, col)
+                bc.emit_u32(chunk, i, line, col)
+                compile_bind_pattern(elems[i], fn_ctx, line, col)
+                i = i + 1
+            }
+        } else if (pk == "pat_struct") {
+            let sid = 0
+            if (has(struct_id_map, pat["struct_name"])) {
+                sid = struct_id_map[pat["struct_name"]]
+            }
+            bc.emit_op(chunk, bc.OP_UNPACK_CHECK_STRUCT, line, col)
+            bc.emit_u32(chunk, sid, line, col)
+            let tmp = add_local(fn_ctx, "<sunpack>")
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, tmp, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            let fields = pat["fields"]
+            let i = 0
+            while (i < len(fields)) {
+                bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+                bc.emit_u32(chunk, tmp, line, col)
+                let fc = bc.add_constant(chunk, fields[i]["name"])
+                bc.emit_op(chunk, bc.OP_LOAD_FIELD, line, col)
+                bc.emit_u32(chunk, fc, line, col)
+                compile_bind_pattern(fields[i]["pat"], fn_ctx, line, col)
+                i = i + 1
+            }
+        } else if (pk == "pat_dict") {
+            let tmp = add_local(fn_ctx, "<dunpack>")
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, tmp, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            let fields = pat["fields"]
+            let i = 0
+            while (i < len(fields)) {
+                bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+                bc.emit_u32(chunk, tmp, line, col)
+                let kc = bc.add_constant(chunk, fields[i]["name"])
+                bc.emit_op(chunk, bc.OP_PUSH_CONST, line, col)
+                bc.emit_u32(chunk, kc, line, col)
+                bc.emit_op(chunk, bc.OP_INDEX_GET, line, col)
+                compile_bind_pattern(fields[i]["pat"], fn_ctx, line, col)
+                i = i + 1
+            }
+        } else {
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+        }
+    }
+
+    compile_match_pattern_test = fn(pat, fn_ctx, line, col) {
+        // Expects scrutinee on TOS; leaves bool on TOS (consumes scrutinee)
+        let chunk = fn_ctx["chunk"]
+        let pk = pat["kind"]
+        if (pk == "pat_wildcard" || pk == "pat_bind") {
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_PUSH_TRUE, line, col)
+        } else if (pk == "pat_literal") {
+            let v = pat["value"]
+            if (v == null) {
+                bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col)
+            } else if (type(v) == "bool") {
+                if (v) { bc.emit_op(chunk, bc.OP_PUSH_TRUE, line, col) }
+                else { bc.emit_op(chunk, bc.OP_PUSH_FALSE, line, col) }
+            } else {
+                emit_push_const(chunk, v, line, col)
+            }
+            bc.emit_op(chunk, bc.OP_EQUAL, line, col)
+        } else if (pk == "pat_enum") {
+            let eid = 1
+            let vidx = 0
+            if (has(enum_id_map, pat["enum_name"])) { eid = enum_id_map[pat["enum_name"]] }
+            if (has(enum_variant_map, pat["enum_name"]) && has(enum_variant_map[pat["enum_name"]], pat["variant_name"])) {
+                vidx = enum_variant_map[pat["enum_name"]][pat["variant_name"]]
+            }
+            bc.emit_op(chunk, bc.OP_MATCH_ENUM, line, col)
+            bc.emit_u32(chunk, eid, line, col)
+            bc.emit_u32(chunk, vidx, line, col)
+            // MATCH_ENUM peeks TOS and pushes bool; swap/discard scrutinee via local
+            let bt = add_local(fn_ctx, "<mb>")
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, bt, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+            bc.emit_u32(chunk, bt, line, col)
+        } else if (pk == "pat_struct") {
+            let sid = 0
+            if (has(struct_id_map, pat["struct_name"])) { sid = struct_id_map[pat["struct_name"]] }
+            bc.emit_op(chunk, bc.OP_MATCH_STRUCT, line, col)
+            bc.emit_u32(chunk, sid, line, col)
+            let bt = add_local(fn_ctx, "<mb>")
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, bt, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+            bc.emit_u32(chunk, bt, line, col)
+        } else if (pk == "pat_tuple" || pk == "pat_array") {
+            if (pk == "pat_tuple") { bc.emit_op(chunk, bc.OP_MATCH_TUPLE_LEN, line, col) }
+            else { bc.emit_op(chunk, bc.OP_MATCH_ARRAY_LEN, line, col) }
+            bc.emit_u32(chunk, len(pat["elements"]), line, col)
+            let bt = add_local(fn_ctx, "<mb>")
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, bt, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+            bc.emit_u32(chunk, bt, line, col)
+        } else {
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            bc.emit_op(chunk, bc.OP_PUSH_FALSE, line, col)
+        }
+    }
+
+    compile_match = fn(match_expr, fn_ctx) {
+        let chunk = fn_ctx["chunk"]
+        let line = match_expr["line"]
+        let col = match_expr["col"]
+        compile_expr(match_expr["target"], fn_ctx)
+        let target_slot = add_local(fn_ctx, "<match>")
+        bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+        bc.emit_u32(chunk, target_slot, line, col)
+        bc.emit_op(chunk, bc.OP_POP, line, col)
+
+        let exit_jumps = []
+        let arms = match_expr["arms"]
+        let a = 0
+        while (a < len(arms)) {
+            let arm = arms[a]
+            let pat = arm["pattern"]
+            bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+            bc.emit_u32(chunk, target_slot, line, col)
+            compile_match_pattern_test(pat, fn_ctx, line, col)
+            let next_arm = bc.emit_jump(chunk, bc.OP_JUMP_IF_FALSE, line, col)
+
+            let saved_local_count = len(fn_ctx["locals"])
+            // Bind pattern variables if any
+            if (pat["kind"] == "pat_bind" || pat["kind"] == "pat_tuple" ||
+                pat["kind"] == "pat_array" || pat["kind"] == "pat_struct") {
+                bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+                bc.emit_u32(chunk, target_slot, line, col)
+                compile_bind_pattern(pat, fn_ctx, line, col)
+            }
+
+            let guard_fail = -1
+            if (arm["guard"] != null) {
+                compile_expr(arm["guard"], fn_ctx)
+                guard_fail = bc.emit_jump(chunk, bc.OP_JUMP_IF_FALSE, line, col)
+            }
+
+            if (arm["body"]["kind"] == "block") {
+                compile_stmt(arm["body"], fn_ctx)
+                bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col)
+            } else {
+                compile_expr(arm["body"], fn_ctx)
+            }
+            push(exit_jumps, bc.emit_jump(chunk, bc.OP_JUMP, line, col))
+
+            if (guard_fail >= 0) {
+                bc.patch_jump(chunk, guard_fail, len(chunk["code"]))
+            }
+            // Mark pattern locals out of scope
+            let li = saved_local_count
+            while (li < len(fn_ctx["locals"])) {
+                fn_ctx["locals"][li]["alive"] = false
+                li = li + 1
+            }
+            bc.patch_jump(chunk, next_arm, len(chunk["code"]))
+            a = a + 1
+        }
+        // Fallback match result is null
+        bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col)
+        let ej = 0
+        while (ej < len(exit_jumps)) {
+            bc.patch_jump(chunk, exit_jumps[ej], len(chunk["code"]))
+            ej = ej + 1
+        }
+    }
+
+    compile_function = fn(fn_ast, parent_ctx, is_method) {
+        let is_async = has(fn_ast, "is_async") && fn_ast["is_async"]
+        let is_gen = body_contains_yield(fn_ast["body"])
+        let fn_name = "<anonymous>"
+        if (has(fn_ast, "name")) { fn_name = fn_ast["name"] }
+        let child_ctx = make_fn_ctx(fn_name, current_file, is_async, is_gen, is_method, parent_ctx)
+
+        let params = fn_ast["params"]
+        child_ctx["arity"] = len(params)
+        let min_ar = 0
+        let seen_opt = false
+        let p = 0
+        while (p < len(params)) {
+            let par = params[p]
+            let pslot = add_local(child_ctx, par["name"])
+            if (has(par, "variadic") && par["variadic"]) {
+                child_ctx["is_variadic"] = true
+                child_ctx["variadic_slot"] = pslot
+                seen_opt = true
+            } else if (par["default"] != null) {
+                seen_opt = true
+            } else if (!seen_opt) {
+                min_ar = min_ar + 1
+            }
+            p = p + 1
+        }
+        child_ctx["min_arity"] = min_ar
+
+        // Emit default parameter initializers using OP_JUMP_IF_NOT_UNSET
+        p = 0
+        while (p < len(params)) {
+            let par = params[p]
+            if (par["default"] != null) {
+                let cc = child_ctx["chunk"]
+                bc.emit_op(cc, bc.OP_JUMP_IF_NOT_UNSET, fn_ast["line"], fn_ast["col"])
+                bc.emit_u32(cc, p, fn_ast["line"], fn_ast["col"])
+                let skip_off = len(cc["code"])
+                bc.emit_u32(cc, 0, fn_ast["line"], fn_ast["col"])
+                compile_expr(par["default"], child_ctx)
+                bc.emit_op(cc, bc.OP_STORE_LOCAL, fn_ast["line"], fn_ast["col"])
+                bc.emit_u32(cc, p, fn_ast["line"], fn_ast["col"])
+                bc.emit_op(cc, bc.OP_POP, fn_ast["line"], fn_ast["col"])
+                bc.patch_jump(cc, skip_off, len(cc["code"]))
+            }
+            p = p + 1
+        }
+
+        compile_stmt(fn_ast["body"], child_ctx)
+
+        let c = child_ctx["chunk"]
+        bc.emit_op(c, bc.OP_PUSH_NULL, fn_ast["line"], fn_ast["col"])
+        bc.emit_op(c, bc.OP_RETURN, fn_ast["line"], fn_ast["col"])
+
+        let fn_idx = len(functions)
+        push(functions, {
+            "name": child_ctx["name"],
+            "arity": child_ctx["arity"],
+            "min_arity": child_ctx["min_arity"],
+            "local_count": len(child_ctx["locals"]),
+            "upvalue_count": len(child_ctx["upvalues"]),
+            "is_variadic": child_ctx["is_variadic"],
+            "is_async": is_async,
+            "is_generator": is_gen,
+            "is_method": is_method,
+            "variadic_slot": child_ctx["variadic_slot"],
+            "return_type_id": 0,
+            "local_names": child_ctx["local_names"],
+            "chunk": child_ctx["chunk"],
+            "filename": current_file
+        })
+
+        if (!is_method) {
+            let p_chunk = parent_ctx["chunk"]
+            bc.emit_op(p_chunk, bc.OP_CLOSURE, fn_ast["line"], fn_ast["col"])
+            bc.emit_u32(p_chunk, fn_idx, fn_ast["line"], fn_ast["col"])
+            bc.emit_u32(p_chunk, len(child_ctx["upvalues"]), fn_ast["line"], fn_ast["col"])
+            let uv_i = 0
+            while (uv_i < len(child_ctx["upvalues"])) {
+                let uv = child_ctx["upvalues"][uv_i]
+                bc.emit_byte(p_chunk, uv["is_local"], fn_ast["line"], fn_ast["col"])
+                bc.emit_u32(p_chunk, uv["slot"], fn_ast["line"], fn_ast["col"])
+                uv_i = uv_i + 1
+            }
+        }
+        return fn_idx
+    }
+
+    compile_expr = fn(expr, fn_ctx) {
+        if (expr == null) { return }
+        let k = expr["kind"]
+        let chunk = fn_ctx["chunk"]
+        let line = expr["line"]
+        let col = expr["col"]
+
+        if (k == "literal") {
+            let vt = expr["val_type"]
+            if (vt == "null") {
+                bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col)
+            } else if (vt == "bool") {
+                if (expr["value"]) { bc.emit_op(chunk, bc.OP_PUSH_TRUE, line, col) }
+                else { bc.emit_op(chunk, bc.OP_PUSH_FALSE, line, col) }
+            } else {
+                emit_push_const(chunk, expr["value"], line, col)
+            }
+        } else if (k == "ident") {
+            emit_load_name(expr["name"], fn_ctx, line, col)
+        } else if (k == "binary") {
+            let op = expr["op"]
+            if (op == "&&") {
+                compile_expr(expr["left"], fn_ctx)
+                bc.emit_op(chunk, bc.OP_DUP, line, col)
+                let jump = bc.emit_jump(chunk, bc.OP_JUMP_IF_FALSE, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+                compile_expr(expr["right"], fn_ctx)
+                bc.patch_jump(chunk, jump, len(chunk["code"]))
+            } else if (op == "||") {
+                compile_expr(expr["left"], fn_ctx)
+                bc.emit_op(chunk, bc.OP_DUP, line, col)
+                let jump = bc.emit_jump(chunk, bc.OP_JUMP_IF_TRUE, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+                compile_expr(expr["right"], fn_ctx)
+                bc.patch_jump(chunk, jump, len(chunk["code"]))
+            } else {
+                compile_expr(expr["left"], fn_ctx)
+                compile_expr(expr["right"], fn_ctx)
+                emit_bin_op(chunk, op, line, col)
+            }
+        } else if (k == "unary") {
+            compile_expr(expr["operand"], fn_ctx)
+            if (expr["op"] == "!") { bc.emit_op(chunk, bc.OP_NOT, line, col) }
+            else if (expr["op"] == "-") { bc.emit_op(chunk, bc.OP_NEGATE, line, col) }
+        } else if (k == "coalesce") {
+            compile_expr(expr["left"], fn_ctx)
+            let jump = bc.emit_jump(chunk, bc.OP_JUMP_IF_NOT_NULL, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+            compile_expr(expr["right"], fn_ctx)
+            bc.patch_jump(chunk, jump, len(chunk["code"]))
+        } else if (k == "is_type") {
+            compile_expr(expr["expr"], fn_ctx)
+            let tdesc = encode_simple_type_desc(expr["type_name"])
+            bc.emit_op(chunk, bc.OP_IS_TYPE, line, col)
+            bc.emit_u32(chunk, tdesc, line, col)
+        } else if (k == "cast") {
+            compile_expr(expr["expr"], fn_ctx)
+            let tdesc = encode_simple_type_desc(expr["type_name"])
+            bc.emit_op(chunk, bc.OP_CAST_TYPE, line, col)
+            bc.emit_u32(chunk, tdesc, line, col)
+        } else if (k == "range") {
+            compile_expr(expr["start"], fn_ctx)
+            compile_expr(expr["end"], fn_ctx)
+            bc.emit_op(chunk, bc.OP_BUILD_RANGE, line, col)
+        } else if (k == "call") {
+            compile_expr(expr["callee"], fn_ctx)
+            let args = expr["args"]
+            let a = 0
+            while (a < len(args)) {
+                compile_expr(args[a], fn_ctx)
+                a = a + 1
+            }
+            bc.emit_op(chunk, bc.OP_CALL, line, col)
+            bc.emit_u32(chunk, len(args), line, col)
+        } else if (k == "index") {
+            compile_expr(expr["target"], fn_ctx)
+            compile_expr(expr["index"], fn_ctx)
+            bc.emit_op(chunk, bc.OP_INDEX_GET, line, col)
+        } else if (k == "tuple_index") {
+            compile_expr(expr["target"], fn_ctx)
+            bc.emit_op(chunk, bc.OP_TUPLE_GET, line, col)
+            bc.emit_u32(chunk, expr["index"], line, col)
+        } else if (k == "member") {
+            let target = expr["target"]
+            let field = expr["field"]
+            if (target["kind"] == "ident" && has(enum_id_map, target["name"])) {
+                let ename = target["name"]
+                let eid = enum_id_map[ename]
+                let vidx = 0
+                if (has(enum_variant_map[ename], field)) {
+                    vidx = enum_variant_map[ename][field]
+                }
+                bc.emit_op(chunk, bc.OP_MAKE_ENUM, line, col)
+                bc.emit_u32(chunk, eid, line, col)
+                bc.emit_u32(chunk, vidx, line, col)
+            } else {
+                compile_expr(target, fn_ctx)
+                let fc = bc.add_constant(chunk, field)
+                bc.emit_op(chunk, bc.OP_LOAD_FIELD, line, col)
+                bc.emit_u32(chunk, fc, line, col)
+            }
+        } else if (k == "opt_member") {
+            compile_expr(expr["target"], fn_ctx)
+            let is_null_jmp = bc.emit_jump(chunk, bc.OP_JUMP_IF_NULL, line, col)
+            let ok_kind = expr["opt_kind"]
+            if (ok_kind == "field") {
+                let fc = bc.add_constant(chunk, expr["field"])
+                bc.emit_op(chunk, bc.OP_LOAD_FIELD, line, col)
+                bc.emit_u32(chunk, fc, line, col)
+            } else if (ok_kind == "index") {
+                compile_expr(expr["index"], fn_ctx)
+                bc.emit_op(chunk, bc.OP_INDEX_GET, line, col)
+            } else if (ok_kind == "call") {
+                let args = expr["args"]
+                let a = 0
+                while (a < len(args)) {
+                    compile_expr(args[a], fn_ctx)
+                    a = a + 1
+                }
+                bc.emit_op(chunk, bc.OP_CALL, line, col)
+                bc.emit_u32(chunk, len(args), line, col)
+            }
+            bc.patch_jump(chunk, is_null_jmp, len(chunk["code"]))
+        } else if (k == "assign") {
+            let target = expr["target"]
+            let op = expr["op"]
+            if (target["kind"] == "ident") {
+                let name = target["name"]
+                if (op == "=") {
+                    compile_expr(expr["value"], fn_ctx)
+                } else {
+                    emit_load_name(name, fn_ctx, line, col)
+                    compile_expr(expr["value"], fn_ctx)
+                    emit_bin_op(chunk, op, line, col)
+                }
+                emit_store_name(name, fn_ctx, line, col)
+            } else if (target["kind"] == "index") {
+                compile_expr(target["target"], fn_ctx)
+                compile_expr(target["index"], fn_ctx)
+                if (op == "=") {
+                    compile_expr(expr["value"], fn_ctx)
+                } else {
+                    bc.emit_op(chunk, bc.OP_DUP2, line, col)
+                    bc.emit_op(chunk, bc.OP_INDEX_GET, line, col)
+                    compile_expr(expr["value"], fn_ctx)
+                    emit_bin_op(chunk, op, line, col)
+                }
+                bc.emit_op(chunk, bc.OP_INDEX_SET, line, col)
+            } else if (target["kind"] == "member") {
+                let fc = bc.add_constant(chunk, target["field"])
+                compile_expr(target["target"], fn_ctx)
+                if (op == "=") {
+                    compile_expr(expr["value"], fn_ctx)
+                } else {
+                    bc.emit_op(chunk, bc.OP_DUP, line, col)
+                    bc.emit_op(chunk, bc.OP_LOAD_FIELD, line, col)
+                    bc.emit_u32(chunk, fc, line, col)
+                    compile_expr(expr["value"], fn_ctx)
+                    emit_bin_op(chunk, op, line, col)
+                }
+                bc.emit_op(chunk, bc.OP_STORE_FIELD, line, col)
+                bc.emit_u32(chunk, fc, line, col)
+            }
+        } else if (k == "array") {
+            let elems = expr["elements"]
+            let e = 0
+            while (e < len(elems)) {
+                compile_expr(elems[e], fn_ctx)
+                e = e + 1
+            }
+            bc.emit_op(chunk, bc.OP_BUILD_ARRAY, line, col)
+            bc.emit_u32(chunk, len(elems), line, col)
+        } else if (k == "tuple") {
+            let elems = expr["elements"]
+            let e = 0
+            while (e < len(elems)) {
+                compile_expr(elems[e], fn_ctx)
+                e = e + 1
+            }
+            bc.emit_op(chunk, bc.OP_BUILD_TUPLE, line, col)
+            bc.emit_u32(chunk, len(elems), line, col)
+        } else if (k == "dict") {
+            let entries = expr["entries"]
+            let e = 0
+            while (e < len(entries)) {
+                compile_expr(entries[e]["key"], fn_ctx)
+                compile_expr(entries[e]["val"], fn_ctx)
+                e = e + 1
+            }
+            bc.emit_op(chunk, bc.OP_BUILD_DICT, line, col)
+            bc.emit_u32(chunk, len(entries), line, col)
+        } else if (k == "struct_lit") {
+            let sid = struct_id_map[expr["name"]]
+            let s_def = struct_def_map[sid]
+            let decl_fields = s_def["fields"]
+            let val_map = {}
+            let fields = expr["fields"]
+            let f = 0
+            while (f < len(fields)) {
+                val_map[fields[f]["name"]] = fields[f]["val"]
+                f = f + 1
+            }
+            let df = 0
+            while (df < len(decl_fields)) {
+                let fname = decl_fields[df]["name"]
+                if (has(val_map, fname)) {
+                    compile_expr(val_map[fname], fn_ctx)
+                } else if (decl_fields[df]["default"] != null) {
+                    compile_expr(decl_fields[df]["default"], fn_ctx)
+                } else {
+                    bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col)
+                }
+                df = df + 1
+            }
+            bc.emit_op(chunk, bc.OP_BUILD_STRUCT, line, col)
+            bc.emit_u32(chunk, sid, line, col)
+        } else if (k == "closure") {
+            compile_function(expr, fn_ctx, false)
+        } else if (k == "match") {
+            compile_match(expr, fn_ctx)
+        } else if (k == "yield") {
+            if (expr["value"] != null) { compile_expr(expr["value"], fn_ctx) }
+            else { bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col) }
+            bc.emit_op(chunk, bc.OP_YIELD, line, col)
+        } else if (k == "await") {
+            compile_expr(expr["value"], fn_ctx)
+            bc.emit_op(chunk, bc.OP_AWAIT, line, col)
+        }
+    }
+
+    compile_stmt = fn(stmt, fn_ctx) {
+        if (stmt == null) { return }
+        let k = stmt["kind"]
+        let chunk = fn_ctx["chunk"]
+        let line = stmt["line"]
+        let col = stmt["col"]
+
+        if (k == "block") {
+            let saved_local_count = len(fn_ctx["locals"])
+            fn_ctx["scope_depth"] = fn_ctx["scope_depth"] + 1
+            let stmts = stmt["stmts"]
+            // Hoist nested fn slots inside block for mutual recursion
+            let hi = 0
+            while (hi < len(stmts)) {
+                if (stmts[hi]["kind"] == "fn") {
+                    add_local(fn_ctx, stmts[hi]["name"])
+                }
+                hi = hi + 1
+            }
+            let b = 0
+            while (b < len(stmts)) {
+                compile_stmt(stmts[b], fn_ctx)
+                b = b + 1
+            }
+            fn_ctx["scope_depth"] = fn_ctx["scope_depth"] - 1
+            let li = saved_local_count
+            while (li < len(fn_ctx["locals"])) {
+                fn_ctx["locals"][li]["alive"] = false
+                li = li + 1
+            }
+        } else if (k == "let") {
+            if (stmt["init"] != null) { compile_expr(stmt["init"], fn_ctx) }
+            else { bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col) }
+            if (fn_ctx["parent"] == null && fn_ctx["scope_depth"] == 0) {
+                emit_store_name(stmt["name"], fn_ctx, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+            } else {
+                let slot = add_local(fn_ctx, stmt["name"])
+                bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+                bc.emit_u32(chunk, slot, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+            }
+        } else if (k == "let_destr") {
+            compile_expr(stmt["init"], fn_ctx)
+            compile_bind_pattern(stmt["pattern"], fn_ctx, line, col)
+        } else if (k == "fn") {
+            compile_function(stmt, fn_ctx, false)
+            if (fn_ctx["parent"] == null && fn_ctx["scope_depth"] == 0) {
+                emit_store_name(stmt["name"], fn_ctx, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+            } else {
+                let slot = resolve_local(fn_ctx, stmt["name"])
+                if (slot < 0) { slot = add_local(fn_ctx, stmt["name"]) }
+                bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+                bc.emit_u32(chunk, slot, line, col)
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+            }
+        } else if (k == "struct") {
+            let sid = struct_id_map[stmt["name"]]
+            let meta = structs[struct_meta_idx[sid]]
+            let ms = stmt["methods"]
+            let mi = 0
+            while (mi < len(ms)) {
+                let m_ast = ms[mi]
+                let m_fn_idx = compile_function(m_ast, fn_ctx, true)
+                push(meta["methods"], { "name": m_ast["name"], "fn_idx": m_fn_idx })
+                mi = mi + 1
+            }
+        } else if (k == "enum" || k == "interface" || k == "import") {
+            // Handled during metadata/linking pass
+        } else if (k == "if") {
+            compile_expr(stmt["cond"], fn_ctx)
+            let else_jump = bc.emit_jump(chunk, bc.OP_JUMP_IF_FALSE, line, col)
+            compile_stmt(stmt["then_branch"], fn_ctx)
+            if (stmt["else_branch"] != null) {
+                let exit_jump = bc.emit_jump(chunk, bc.OP_JUMP, line, col)
+                bc.patch_jump(chunk, else_jump, len(chunk["code"]))
+                compile_stmt(stmt["else_branch"], fn_ctx)
+                bc.patch_jump(chunk, exit_jump, len(chunk["code"]))
+            } else {
+                bc.patch_jump(chunk, else_jump, len(chunk["code"]))
+            }
+        } else if (k == "while") {
+            let loop_start = len(chunk["code"])
+            let loop_ctx = { "continue_target": loop_start, "break_jumps": [] }
+            push(fn_ctx["loop_stack"], loop_ctx)
+
+            compile_expr(stmt["cond"], fn_ctx)
+            let exit_jump = bc.emit_jump(chunk, bc.OP_JUMP_IF_FALSE, line, col)
+            compile_stmt(stmt["body"], fn_ctx)
+            let back = bc.emit_jump(chunk, bc.OP_JUMP, line, col)
+            bc.patch_jump(chunk, back, loop_start)
+
+            let after_ip = len(chunk["code"])
+            bc.patch_jump(chunk, exit_jump, after_ip)
+            let bi = 0
+            while (bi < len(loop_ctx["break_jumps"])) {
+                bc.patch_jump(chunk, loop_ctx["break_jumps"][bi], after_ip)
+                bi = bi + 1
+            }
+            pop(fn_ctx["loop_stack"])
+        } else if (k == "for_in") {
+            let saved_local_count = len(fn_ctx["locals"])
+            compile_expr(stmt["iter_expr"], fn_ctx)
+            let iter_slot = add_local(fn_ctx, "<iter>")
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, iter_slot, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+
+            let idx_slot = add_local(fn_ctx, "<idx>")
+            emit_push_const(chunk, 0, line, col)
+            bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+            bc.emit_u32(chunk, idx_slot, line, col)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+
+            let var_name = stmt["var_name"]
+            if (stmt["destr_pat"] != null) { var_name = "<elem>" }
+            let var_slot = add_local(fn_ctx, var_name)
+
+            let loop_start = len(chunk["code"])
+            let loop_ctx = { "continue_target": loop_start, "break_jumps": [] }
+            push(fn_ctx["loop_stack"], loop_ctx)
+
+            bc.emit_op(chunk, bc.OP_ITER_STEP, line, col)
+            bc.emit_u32(chunk, iter_slot, line, col)
+            bc.emit_u32(chunk, idx_slot, line, col)
+            bc.emit_u32(chunk, var_slot, line, col)
+            let done_off = len(chunk["code"])
+            bc.emit_u32(chunk, 0, line, col)
+
+            if (stmt["destr_pat"] != null) {
+                bc.emit_op(chunk, bc.OP_LOAD_LOCAL, line, col)
+                bc.emit_u32(chunk, var_slot, line, col)
+                compile_bind_pattern(stmt["destr_pat"], fn_ctx, line, col)
+            }
+
+            compile_stmt(stmt["body"], fn_ctx)
+            let back = bc.emit_jump(chunk, bc.OP_JUMP, line, col)
+            bc.patch_jump(chunk, back, loop_start)
+
+            let after_ip = len(chunk["code"])
+            bc.patch_jump(chunk, done_off, after_ip)
+            let bi = 0
+            while (bi < len(loop_ctx["break_jumps"])) {
+                bc.patch_jump(chunk, loop_ctx["break_jumps"][bi], after_ip)
+                bi = bi + 1
+            }
+            pop(fn_ctx["loop_stack"])
+            let li = saved_local_count
+            while (li < len(fn_ctx["locals"])) {
+                fn_ctx["locals"][li]["alive"] = false
+                li = li + 1
+            }
+        } else if (k == "break") {
+            let ls = fn_ctx["loop_stack"]
+            if (len(ls) > 0) {
+                let top = ls[len(ls) - 1]
+                push(top["break_jumps"], bc.emit_jump(chunk, bc.OP_JUMP, line, col))
+            }
+        } else if (k == "continue") {
+            let ls = fn_ctx["loop_stack"]
+            if (len(ls) > 0) {
+                let top = ls[len(ls) - 1]
+                let j = bc.emit_jump(chunk, bc.OP_JUMP, line, col)
+                bc.patch_jump(chunk, j, top["continue_target"])
+            }
+        } else if (k == "return") {
+            if (stmt["value"] != null) { compile_expr(stmt["value"], fn_ctx) }
+            else { bc.emit_op(chunk, bc.OP_PUSH_NULL, line, col) }
+            bc.emit_op(chunk, bc.OP_RETURN, line, col)
+        } else if (k == "throw") {
+            compile_expr(stmt["value"], fn_ctx)
+            bc.emit_op(chunk, bc.OP_THROW, line, col)
+        } else if (k == "try") {
+            bc.emit_op(chunk, bc.OP_PUSH_TRY, line, col)
+            let catch_off = len(chunk["code"])
+            bc.emit_u32(chunk, 0, line, col)
+            bc.emit_u32(chunk, len(fn_ctx["locals"]), line, col)
+
+            compile_stmt(stmt["body"], fn_ctx)
+            bc.emit_op(chunk, bc.OP_POP_TRY, line, col)
+            if (stmt["finally_body"] != null) {
+                compile_stmt(stmt["finally_body"], fn_ctx)
+            }
+            let exit_jump = bc.emit_jump(chunk, bc.OP_JUMP, line, col)
+
+            bc.patch_jump(chunk, catch_off, len(chunk["code"]))
+            if (stmt["catch_body"] != null) {
+                let saved_local_count = len(fn_ctx["locals"])
+                if (stmt["catch_var"] != null) {
+                    let err_slot = add_local(fn_ctx, stmt["catch_var"])
+                    bc.emit_op(chunk, bc.OP_STORE_LOCAL, line, col)
+                    bc.emit_u32(chunk, err_slot, line, col)
+                }
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+                compile_stmt(stmt["catch_body"], fn_ctx)
+                let li = saved_local_count
+                while (li < len(fn_ctx["locals"])) {
+                    fn_ctx["locals"][li]["alive"] = false
+                    li = li + 1
+                }
+            } else {
+                bc.emit_op(chunk, bc.OP_POP, line, col)
+            }
+            if (stmt["finally_body"] != null) {
+                compile_stmt(stmt["finally_body"], fn_ctx)
+            }
+            bc.patch_jump(chunk, exit_jump, len(chunk["code"]))
+        } else if (k == "expr_stmt") {
+            compile_expr(stmt["expr"], fn_ctx)
+            bc.emit_op(chunk, bc.OP_POP, line, col)
+        } else if (k == "export" || k == "private") {
+            compile_stmt(stmt["decl"], fn_ctx)
+        }
+    }
+
+    // 4. Emit <script> body: std module initializers + each module in topological order
+    let entry_file = modules[len(modules) - 1]["path"]
+    let main_fn_ctx = make_fn_ctx("<script>", entry_file, false, false, false, null)
+    let mc = main_fn_ctx["chunk"]
+
+    let si = 0
+    while (si < len(used_std_list)) {
+        let sname = used_std_list[si]
+        emit_std_ns_init(mc, sname, std_ns_slots[sname])
+        si = si + 1
+    }
+
+    mi = 0
+    while (mi < len(modules)) {
+        let m = modules[mi]
+        current_mod_path = m["path"]
+        current_file = m["path"]
+        main_fn_ctx["filename"] = m["path"]
+
+        // Initialize module namespace dict to {}
+        let ns_slot = mod_ns_slots[current_mod_path]
+        bc.emit_op(mc, bc.OP_BUILD_DICT, 1, 1)
+        bc.emit_u32(mc, 0, 1, 1)
+        bc.emit_op(mc, bc.OP_STORE_GLOBAL, 1, 1)
+        bc.emit_u32(mc, ns_slot, 1, 1)
+        bc.emit_op(mc, bc.OP_POP, 1, 1)
+
+        // Emit module statements
+        let stmts = m["ast"]["statements"]
+        let s_i = 0
+        while (s_i < len(stmts)) {
+            compile_stmt(stmts[s_i], main_fn_ctx)
+            s_i = s_i + 1
+        }
+
+        // Populate exported namespace dict entries for this module
+        let emap = mod_exports[current_mod_path]
+        let ekeys = keys(emap)
+        let ek_i = 0
+        while (ek_i < len(ekeys)) {
+            let ex_name = ekeys[ek_i]
+            let ex_slot = emap[ex_name]
+            bc.emit_op(mc, bc.OP_LOAD_GLOBAL, 1, 1)
+            bc.emit_u32(mc, ns_slot, 1, 1)
+            emit_push_const(mc, ex_name, 1, 1)
+            bc.emit_op(mc, bc.OP_LOAD_GLOBAL, 1, 1)
+            bc.emit_u32(mc, ex_slot, 1, 1)
+            bc.emit_op(mc, bc.OP_INDEX_SET, 1, 1)
+            bc.emit_op(mc, bc.OP_POP, 1, 1)
+            ek_i = ek_i + 1
+        }
+
+        mi = mi + 1
+    }
+
+    bc.emit_op(mc, bc.OP_HALT, 1, 1)
+
+    functions[0] = {
+        "name": "<script>",
+        "arity": 0,
+        "min_arity": 0,
+        "local_count": len(main_fn_ctx["locals"]),
+        "upvalue_count": 0,
+        "is_variadic": false,
+        "is_async": false,
+        "is_generator": false,
+        "is_method": false,
+        "variadic_slot": 0,
+        "return_type_id": 0,
+        "local_names": main_fn_ctx["local_names"],
+        "chunk": mc,
+        "filename": entry_file
+    }
+
+    return {
+        "functions": functions,
+        "global_count": len(global_names),
+        "global_names": global_names,
+        "modules": module_metas,
+        "types": types,
+        "structs": structs,
+        "enums": enums,
+        "interfaces": interfaces
+    }
+}
+
+export fn compile_program(ast, filename, diag_engine, sem_info) {
+    let mod_obj = {
+        "id": "mod_0",
+        "path": filename,
+        "source": "",
+        "ast": ast,
+        "is_entry": true,
+        "imports": {}
+    }
+    return compile_linked_modules([mod_obj], [sem_info], diag_engine)
+}

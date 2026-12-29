@@ -1,0 +1,77 @@
+// MUZ 0.4.0 Example: Pattern matching, destructuring, tuples, ranges, and generators.
+import "std/iter" as iter
+
+enum ExprKind {
+    Literal,
+    Add,
+    Neg
+}
+
+struct Point {
+    x: int = 0
+    y: int = 0
+}
+
+fn kind_label(kind: ExprKind) -> string {
+    return match kind {
+        ExprKind.Literal => "lit",
+        ExprKind.Add => "add",
+        ExprKind.Neg => "neg"
+    }
+}
+
+fn classify(item: any) -> string {
+    return match item {
+        0 => "zero",
+        1 | 2 | 3 => "small",
+        (a, b) if a == b => "double:" + to_str(a),
+        (a, b) => "pair:" + to_str(a) + "," + to_str(b),
+        Point { x: 0, y } => "y-axis:" + to_str(y),
+        Point { x, y } => "point:" + to_str(x) + "," + to_str(y),
+        [head, tail] => "arr2:" + to_str(head + tail),
+        _ => "other"
+    }
+}
+
+fn format_tags(label: string, sep: string = ", ", ...tags: string) -> string {
+    let out = label + ": "
+    let first = true
+    for tag in tags {
+        if (!first) {
+            out = out + sep
+        }
+        out = out + tag
+        first = false
+    }
+    return out
+}
+
+fn fibonacci(limit: int) {
+    let a = 0
+    let b = 1
+    for (let i = 0; i < limit; i = i + 1) {
+        yield a
+        let next = a + b
+        a = b
+        b = next
+    }
+}
+
+say(kind_label(ExprKind.Add))
+say(classify(0))
+say(classify(2))
+say(classify((7, 7)))
+say(classify(Point { x: 0, y: 9 }))
+say(classify(Point { x: 4, y: 5 }))
+say(classify([10, 15]))
+
+let (px, py) = (3, 8)
+let [k0, k1, k2] = [1, 2, 3]
+let Point { x: origin_x, y: origin_y } = Point { x: 1, y: 2 }
+say("destructured: " + to_str(px + py) + ", " + to_str(k0 + k1 + k2) + ", " + to_str(origin_x + origin_y))
+
+say(format_tags("features", " | ", "types", "patterns", "generators"))
+
+let fibs = iter.collect(fibonacci(8))
+say("fibs: " + to_str(fibs))
+say("range take: " + to_str(iter.take(10..1000000, 5)))

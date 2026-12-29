@@ -1,0 +1,9 @@
+import "std/ffi" as ffi
+
+say("Policy demo starting")
+say("FFI ABI version:", ffi.version())
+say("FFI allowed:", ffi.is_allowed())
+if !ffi.is_allowed() {
+    say("Default-deny policy active: native FFI disabled")
+}
+say("Computation OK:", 6 * 7)

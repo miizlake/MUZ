@@ -1,0 +1,6 @@
+{
+  "name": "MUZ 0.1.0",
+  "description": "Independent general-purpose programming language implemented in C++20 with its own lexer, parser, AST, semantic analyzer, bytecode compiler, stack VM, and standard library.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

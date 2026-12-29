@@ -1,0 +1,23 @@
+// Collections, indexing, and loops in MUZ 0.1.0
+
+let scores = [72, 85, 91, 64, 98]
+push(scores, 88)
+scores[0] += 8
+
+say("Scores: " + scores)
+say("Count: " + len(scores))
+
+let total = 0
+for s in scores {
+    if s < 70 {
+        continue
+    }
+    total += s
+}
+say("Sum of passing scores (>= 70): " + total)
+
+let grid = range(1, 6)
+say("Range: " + grid)
+say("Reversed: " + reverse(grid))
+say("Slice(1, 4): " + slice(grid, 1, 4))
+say("Joined: " + join(grid, " -> "))

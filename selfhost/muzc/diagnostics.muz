@@ -1,0 +1,57 @@
+// Diagnostics and error reporting module for the self-hosted MUZ compiler
+export fn make_diagnostic(file, line, col, message, severity) {
+    let sev = severity
+    if (sev == null) {
+        sev = "error"
+    }
+    return {
+        "file": file,
+        "line": line,
+        "col": col,
+        "message": message,
+        "severity": sev
+    }
+}
+
+export fn format_diagnostic(diag) {
+    let tag = diag["severity"]
+    return diag["file"] + ":" + to_str(diag["line"]) + ":" + to_str(diag["col"]) + ": " + tag + ": " + diag["message"]
+}
+
+export fn make_diag_engine() {
+    return {
+        "diagnostics": [],
+        "has_errors": false,
+        "has_warnings": false
+    }
+}
+
+export fn diag_error(engine, file, line, col, message) {
+    let d = make_diagnostic(file, line, col, message, "error")
+    push(engine["diagnostics"], d)
+    engine["has_errors"] = true
+    return d
+}
+
+export fn diag_warning(engine, file, line, col, message) {
+    let d = make_diagnostic(file, line, col, message, "warning")
+    push(engine["diagnostics"], d)
+    engine["has_warnings"] = true
+    return d
+}
+
+export fn diag_has_errors(engine) {
+    return engine["has_errors"]
+}
+
+export fn diag_format_all(engine) {
+    let lines = []
+    let list = engine["diagnostics"]
+    let i = 0
+    let n = len(list)
+    while (i < n) {
+        push(lines, format_diagnostic(list[i]))
+        i = i + 1
+    }
+    return join(lines, "\n")
+}

@@ -1,0 +1,26 @@
+import "std/env" as env
+
+fn greet(name: string) -> string {
+    return "Hello, " + name + " from standalone MUZ 0.9.2!"
+}
+
+fn fib(n: int) -> int {
+    let a = 0
+    let b = 1
+    let i = 0
+    while i < n {
+        let next = a + b
+        a = b
+        b = next
+        i = i + 1
+    }
+    return a
+}
+
+let args = env.args()
+let target = "world"
+if len(args) > 0 {
+    target = args[0]
+}
+say(greet(target))
+say("fib(10):", fib(10))

@@ -1,0 +1,3 @@
+/usr/bin/cmake -E rm -f CMakeFiles/muz_ffi_plugin.dir/objects.a
+/usr/bin/x86_64-w64-mingw32-ar qc CMakeFiles/muz_ffi_plugin.dir/objects.a @CMakeFiles/muz_ffi_plugin.dir/objects1
+/usr/bin/x86_64-w64-mingw32-gcc -O3 -DNDEBUG -shared -o examples/phase9/ffi_plugin.dll -Wl,--out-implib,libffi_plugin.dll.a -Wl,--major-image-version,0,--minor-image-version,0 -Wl,--whole-archive CMakeFiles/muz_ffi_plugin.dir/objects.a -Wl,--no-whole-archive @CMakeFiles/muz_ffi_plugin.dir/linkLibs.rsp

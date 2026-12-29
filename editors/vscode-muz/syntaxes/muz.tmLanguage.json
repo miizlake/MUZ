@@ -1,0 +1,67 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "MUZ",
+  "scopeName": "source.muz",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.documentation.muz", "match": "///.*$|//!.*$" },
+        { "name": "comment.line.double-slash.muz", "match": "//.*$" },
+        { "name": "comment.block.muz", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.muz",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.muz", "match": "\\\\[\"\\\\ntr0]" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.float.muz", "match": "\\b\\d+\\.\\d+([eE][+-]?\\d+)?\\b" },
+        { "name": "constant.numeric.float.muz", "match": "\\b\\d+[eE][+-]?\\d+\\b" },
+        { "name": "constant.numeric.integer.muz", "match": "\\b\\d+\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.muz",
+          "match": "\\b(if|else|while|for|in|return|break|continue|match|try|catch|throw|yield|async|await)\\b"
+        },
+        {
+          "name": "keyword.declaration.muz",
+          "match": "\\b(let|const|fn|struct|enum|interface|import|export|private|from|as|is)\\b"
+        }
+      ]
+    },
+    "types": {
+      "name": "support.type.muz",
+      "match": "\\b(int|float|string|bool|void|any|unknown|array|dict|range|generator|task)\\b"
+    },
+    "constants": {
+      "name": "constant.language.muz",
+      "match": "\\b(true|false|null)\\b"
+    },
+    "functions": {
+      "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function.muz" } }
+    },
+    "operators": {
+      "name": "keyword.operator.muz",
+      "match": "(=>|->|\\.\\.|\\?\\.|\\?\\?|==|!=|<=|>=|&&|\\|\\||\\+=|-=|\\*=|/=|[=+\\-*/%<>!|])"
+    }
+  }
+}

@@ -1,0 +1,3 @@
+/usr/bin/cmake -E rm -f CMakeFiles/muz_shared.dir/objects.a
+/usr/bin/x86_64-w64-mingw32-ar qc CMakeFiles/muz_shared.dir/objects.a @CMakeFiles/muz_shared.dir/objects1
+/usr/bin/x86_64-w64-mingw32-g++ -O3 -DNDEBUG -static -shared -o libmuz.dll -Wl,--out-implib,libmuz.dll.a -Wl,--major-image-version,0,--minor-image-version,9 -Wl,--whole-archive CMakeFiles/muz_shared.dir/objects.a -Wl,--no-whole-archive @CMakeFiles/muz_shared.dir/linkLibs.rsp

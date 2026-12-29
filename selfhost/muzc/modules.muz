@@ -1,0 +1,213 @@
+// Pure-MUZ Module Resolver for the self-hosted MUZ compiler
+import "std/fs" as fs
+import "./diagnostics" as diag
+import "./lexer" as lex
+import "./parser" as parse
+import "./bytecode" as bc
+
+fn get_dir_of_path(path_str) {
+    let last_slash = -1
+    let i = 0
+    let n = len(path_str)
+    while (i < n) {
+        if (path_str[i] == "/" || path_str[i] == "\\") {
+            last_slash = i
+        }
+        i = i + 1
+    }
+    if (last_slash < 0) {
+        return "."
+    }
+    if (last_slash == 0) {
+        return "/"
+    }
+    return slice(path_str, 0, last_slash)
+}
+
+fn clean_path(raw) {
+    let norm = replace(raw, "\\", "/")
+    let is_abs = len(norm) > 0 && norm[0] == "/"
+    let parts = split(norm, "/")
+    let stack = []
+    let i = 0
+    while (i < len(parts)) {
+        let p = parts[i]
+        if (p == "" || p == ".") {
+            // skip
+        } else if (p == "..") {
+            if (len(stack) > 0 && stack[len(stack) - 1] != "..") {
+                pop(stack)
+            } else if (!is_abs) {
+                push(stack, "..")
+            }
+        } else {
+            push(stack, p)
+        }
+        i = i + 1
+    }
+    let joined = join(stack, "/")
+    if (is_abs) { return "/" + joined }
+    if (joined == "") { return "." }
+    return joined
+}
+
+fn join_path(base, rel) {
+    if (base == "." || base == "") {
+        return clean_path(rel)
+    }
+    return clean_path(base + "/" + rel)
+}
+
+fn has_parent_traversal(p) {
+    let parts = split(replace(p, "\\", "/"), "/")
+    let i = 0
+    while (i < len(parts)) {
+        if (parts[i] == "..") { return true }
+        i = i + 1
+    }
+    return false
+}
+
+export fn resolve_module_path(import_path, current_dir, search_paths) {
+    if (len(import_path) >= 4 && slice(import_path, 0, 4) == "std/") {
+        if (bc.is_std_module(import_path)) {
+            return { "is_std": true, "path": import_path }
+        }
+        return { "is_std": true, "path": import_path, "not_found": true }
+    }
+
+    if (len(import_path) > 0 && import_path[0] == "/") {
+        return { "is_std": false, "path": import_path, "invalid": "Absolute module import paths are not allowed." }
+    }
+
+    let is_rel = (len(import_path) >= 2 && slice(import_path, 0, 2) == "./") ||
+                 (len(import_path) >= 3 && slice(import_path, 0, 3) == "../")
+
+    if (!is_rel && has_parent_traversal(import_path)) {
+        return { "is_std": false, "path": import_path, "invalid": "Invalid module path containing '..' traversal." }
+    }
+
+    let has_ext = len(import_path) >= 4 && slice(import_path, len(import_path) - 4, len(import_path)) == ".muz"
+    let cand_names = [import_path]
+    if (!has_ext) {
+        cand_names = [import_path + ".muz", import_path + "/index.muz", import_path]
+    }
+
+    if (is_rel) {
+        let ci = 0
+        while (ci < len(cand_names)) {
+            let full = join_path(current_dir, cand_names[ci])
+            if (fs.exists(full)) {
+                return { "is_std": false, "path": full }
+            }
+            ci = ci + 1
+        }
+        return { "is_std": false, "path": join_path(current_dir, cand_names[0]), "not_found": true }
+    }
+
+    let sp = 0
+    while (sp < len(search_paths)) {
+        let ci = 0
+        while (ci < len(cand_names)) {
+            let full = join_path(search_paths[sp], cand_names[ci])
+            if (fs.exists(full)) {
+                return { "is_std": false, "path": full }
+            }
+            ci = ci + 1
+        }
+        sp = sp + 1
+    }
+
+    let ci = 0
+    while (ci < len(cand_names)) {
+        let full = clean_path(cand_names[ci])
+        if (fs.exists(full)) {
+            return { "is_std": false, "path": full }
+        }
+        ci = ci + 1
+    }
+
+    return { "is_std": false, "path": cand_names[0], "not_found": true }
+}
+
+export fn load_module_tree(entry_file, search_paths, diag_engine) {
+    let loaded = {}
+    let order = []
+    let visiting = {}
+
+    let visit = null
+    visit = fn(file_path, is_entry) {
+        let canon = clean_path(file_path)
+        if (has(loaded, canon)) {
+            return true
+        }
+        if (has(visiting, canon) && visiting[canon]) {
+            diag.diag_error(diag_engine, canon, 1, 1, "Circular dependency detected involving '" + canon + "'.")
+            return false
+        }
+        visiting[canon] = true
+
+        if (!fs.exists(canon)) {
+            diag.diag_error(diag_engine, canon, 1, 1, "Module file not found: '" + canon + "'.")
+            visiting[canon] = false
+            return false
+        }
+
+        let source = fs.read_text(canon)
+        let tokens = lex.tokenize(source, canon, diag_engine)
+        let ast = parse.parse_program(tokens, canon, diag_engine)
+
+        let curr_dir = get_dir_of_path(canon)
+        let resolved_imports = {}
+        let stmts = ast["statements"]
+        let s = 0
+        while (s < len(stmts)) {
+            let stmt = stmts[s]
+            if (stmt["kind"] == "import") {
+                let imp_path = stmt["path"]
+                let resolved = resolve_module_path(imp_path, curr_dir, search_paths)
+                if (has(resolved, "invalid")) {
+                    diag.diag_error(diag_engine, canon, stmt["line"], stmt["col"], resolved["invalid"])
+                } else if (resolved["is_std"]) {
+                    if (has(resolved, "not_found") && resolved["not_found"]) {
+                        diag.diag_error(diag_engine, canon, stmt["line"], stmt["col"], "Unknown standard library module '" + imp_path + "'.")
+                    } else {
+                        resolved_imports[imp_path] = imp_path
+                    }
+                } else {
+                    if (has(resolved, "not_found") && resolved["not_found"]) {
+                        diag.diag_error(diag_engine, canon, stmt["line"], stmt["col"], "Cannot find module '" + imp_path + "'.")
+                    } else {
+                        let dep_canon = clean_path(resolved["path"])
+                        resolved_imports[imp_path] = dep_canon
+                        visit(dep_canon, false)
+                    }
+                }
+            }
+            s = s + 1
+        }
+
+        visiting[canon] = false
+        let mod_id = "mod_" + to_str(len(order))
+        loaded[canon] = {
+            "id": mod_id,
+            "path": canon,
+            "source": source,
+            "ast": ast,
+            "is_entry": is_entry,
+            "imports": resolved_imports
+        }
+        push(order, canon)
+        return true
+    }
+
+    visit(entry_file, true)
+
+    let result_modules = []
+    let i = 0
+    while (i < len(order)) {
+        push(result_modules, loaded[order[i]])
+        i = i + 1
+    }
+    return result_modules
+}

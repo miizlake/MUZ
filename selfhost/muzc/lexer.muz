@@ -1,0 +1,372 @@
+// Pure-MUZ Lexer module for the self-hosted MUZ compiler
+import "./diagnostics" as diag
+
+fn is_digit(ch) {
+    if (ch == null || len(ch) == 0) { return false }
+    let c = ord(ch)
+    return c >= 48 && c <= 57
+}
+
+fn is_hex_digit(ch) {
+    if (ch == null || len(ch) == 0) { return false }
+    let c = ord(ch)
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn is_alpha(ch) {
+    if (ch == null || len(ch) == 0) { return false }
+    let c = ord(ch)
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_alphanumeric(ch) {
+    return is_alpha(ch) || is_digit(ch)
+}
+
+fn hex_val(ch) {
+    let c = ord(ch)
+    if (c >= 48 && c <= 57) { return c - 48 }
+    if (c >= 65 && c <= 70) { return c - 55 }
+    if (c >= 97 && c <= 102) { return c - 87 }
+    return -1
+}
+
+fn parse_int_radix(digits, base) {
+    let val = 0
+    let i = 0
+    let n = len(digits)
+    while (i < n) {
+        let ch = digits[i]
+        if (ch != "_") {
+            let d = hex_val(ch)
+            if (d >= 0 && d < base) {
+                val = val * base + d
+            }
+        }
+        i = i + 1
+    }
+    return val
+}
+
+fn make_token(kind, lexeme, line, col, val) {
+    return {
+        "kind": kind,
+        "lexeme": lexeme,
+        "line": line,
+        "col": col,
+        "val": val
+    }
+}
+
+export fn tokenize(source, filename, diag_engine) {
+    let tokens = []
+    let i = 0
+    let n = len(source)
+    let line = 1
+    let col = 1
+
+    let keywords = {
+        "let": "LET", "const": "CONST", "fn": "FN", "if": "IF",
+        "else": "ELSE", "while": "WHILE", "for": "FOR", "in": "IN",
+        "return": "RETURN", "throw": "THROW", "try": "TRY", "catch": "CATCH",
+        "finally": "FINALLY", "struct": "STRUCT", "enum": "ENUM",
+        "interface": "INTERFACE", "match": "MATCH", "import": "IMPORT",
+        "export": "EXPORT", "private": "PRIVATE", "as": "AS", "from": "FROM",
+        "async": "ASYNC", "await": "AWAIT", "yield": "YIELD",
+        "break": "BREAK", "continue": "CONTINUE",
+        "true": "TRUE", "false": "FALSE", "null": "NULL"
+    }
+
+    while (i < n) {
+        let ch = source[i]
+
+        if (ch == "\n") {
+            line = line + 1
+            col = 1
+            i = i + 1
+        } else if (ch == " " || ch == "\t" || ch == "\r") {
+            col = col + 1
+            i = i + 1
+        } else if (ch == "/" && i + 1 < n && source[i + 1] == "/") {
+            i = i + 2
+            col = col + 2
+            while (i < n && source[i] != "\n") {
+                i = i + 1
+                col = col + 1
+            }
+        } else if (ch == "/" && i + 1 < n && source[i + 1] == "*") {
+            let start_line = line
+            let start_col = col
+            i = i + 2
+            col = col + 2
+            let depth = 1
+            while (i < n && depth > 0) {
+                if (i + 1 < n && source[i] == "/" && source[i + 1] == "*") {
+                    depth = depth + 1
+                    i = i + 2
+                    col = col + 2
+                } else if (i + 1 < n && source[i] == "*" && source[i + 1] == "/") {
+                    depth = depth - 1
+                    i = i + 2
+                    col = col + 2
+                } else {
+                    if (source[i] == "\n") {
+                        line = line + 1
+                        col = 1
+                    } else {
+                        col = col + 1
+                    }
+                    i = i + 1
+                }
+            }
+            if (depth > 0) {
+                diag.diag_error(diag_engine, filename, start_line, start_col, "Unterminated multi-line comment.")
+                break
+            }
+        } else if (ch == "\"" || ch == "'") {
+            let quote = ch
+            let start_col = col
+            let start_line = line
+            i = i + 1
+            col = col + 1
+            let s_chars = []
+            let terminated = false
+            while (i < n) {
+                let sc = source[i]
+                if (sc == quote) {
+                    i = i + 1
+                    col = col + 1
+                    terminated = true
+                    break
+                }
+                if (sc == "\\") {
+                    if (i + 1 >= n) {
+                        break
+                    }
+                    let esc = source[i + 1]
+                    i = i + 2
+                    col = col + 2
+                    if (esc == "n") { push(s_chars, "\n") }
+                    else if (esc == "t") { push(s_chars, "\t") }
+                    else if (esc == "r") { push(s_chars, "\r") }
+                    else if (esc == "0") { push(s_chars, chr(0)) }
+                    else if (esc == "\\") { push(s_chars, "\\") }
+                    else if (esc == "\"") { push(s_chars, "\"") }
+                    else if (esc == "'") { push(s_chars, "'") }
+                    else if (esc == "u" && i + 3 < n && is_hex_digit(source[i]) && is_hex_digit(source[i + 1]) && is_hex_digit(source[i + 2]) && is_hex_digit(source[i + 3])) {
+                        let cp = hex_val(source[i]) * 4096 + hex_val(source[i + 1]) * 256 + hex_val(source[i + 2]) * 16 + hex_val(source[i + 3])
+                        push(s_chars, chr(cp))
+                        i = i + 4
+                        col = col + 4
+                    } else {
+                        push(s_chars, esc)
+                    }
+                } else {
+                    if (sc == "\n") {
+                        line = line + 1
+                        col = 1
+                    } else {
+                        col = col + 1
+                    }
+                    push(s_chars, sc)
+                    i = i + 1
+                }
+            }
+            if (!terminated) {
+                diag.diag_error(diag_engine, filename, start_line, start_col, "Unterminated string literal.")
+            } else {
+                let str_val = join(s_chars, "")
+                push(tokens, make_token("STRING", str_val, start_line, start_col, str_val))
+            }
+        } else if (is_digit(ch)) {
+            let start_col = col
+            let start_line = line
+            let num_chars = [ch]
+            i = i + 1
+            col = col + 1
+            let is_flt = false
+            let radix = 10
+
+            if (ch == "0" && i < n && (source[i] == "x" || source[i] == "X")) {
+                radix = 16
+                num_chars = []
+                i = i + 1
+                col = col + 1
+                while (i < n && (is_hex_digit(source[i]) || source[i] == "_")) {
+                    push(num_chars, source[i])
+                    i = i + 1
+                    col = col + 1
+                }
+                let raw_hex = join(num_chars, "")
+                push(tokens, make_token("INT", "0x" + raw_hex, start_line, start_col, parse_int_radix(raw_hex, 16)))
+            } else if (ch == "0" && i < n && (source[i] == "b" || source[i] == "B")) {
+                radix = 2
+                num_chars = []
+                i = i + 1
+                col = col + 1
+                while (i < n && (source[i] == "0" || source[i] == "1" || source[i] == "_")) {
+                    push(num_chars, source[i])
+                    i = i + 1
+                    col = col + 1
+                }
+                let raw_bin = join(num_chars, "")
+                push(tokens, make_token("INT", "0b" + raw_bin, start_line, start_col, parse_int_radix(raw_bin, 2)))
+            } else if (ch == "0" && i < n && (source[i] == "o" || source[i] == "O")) {
+                radix = 8
+                num_chars = []
+                i = i + 1
+                col = col + 1
+                while (i < n && ((ord(source[i]) >= 48 && ord(source[i]) <= 55) || source[i] == "_")) {
+                    push(num_chars, source[i])
+                    i = i + 1
+                    col = col + 1
+                }
+                let raw_oct = join(num_chars, "")
+                push(tokens, make_token("INT", "0o" + raw_oct, start_line, start_col, parse_int_radix(raw_oct, 8)))
+            } else {
+                while (i < n && (is_digit(source[i]) || source[i] == "_")) {
+                    if (source[i] != "_") { push(num_chars, source[i]) }
+                    i = i + 1
+                    col = col + 1
+                }
+                if (i + 1 < n && source[i] == "." && is_digit(source[i + 1])) {
+                    is_flt = true
+                    push(num_chars, ".")
+                    i = i + 1
+                    col = col + 1
+                    while (i < n && (is_digit(source[i]) || source[i] == "_")) {
+                        if (source[i] != "_") { push(num_chars, source[i]) }
+                        i = i + 1
+                        col = col + 1
+                    }
+                }
+                if (i < n && (source[i] == "e" || source[i] == "E")) {
+                    let save_i = i
+                    let save_col = col
+                    let exp_chars = [source[i]]
+                    i = i + 1
+                    col = col + 1
+                    if (i < n && (source[i] == "+" || source[i] == "-")) {
+                        push(exp_chars, source[i])
+                        i = i + 1
+                        col = col + 1
+                    }
+                    if (i < n && is_digit(source[i])) {
+                        is_flt = true
+                        while (i < n && is_digit(source[i])) {
+                            push(exp_chars, source[i])
+                            i = i + 1
+                            col = col + 1
+                        }
+                        let e_k = 0
+                        while (e_k < len(exp_chars)) {
+                            push(num_chars, exp_chars[e_k])
+                            e_k = e_k + 1
+                        }
+                    } else {
+                        i = save_i
+                        col = save_col
+                    }
+                }
+                let num_str = join(num_chars, "")
+                if (is_flt) {
+                    push(tokens, make_token("FLOAT", num_str, start_line, start_col, to_float(num_str)))
+                } else {
+                    push(tokens, make_token("INT", num_str, start_line, start_col, to_int(num_str)))
+                }
+            }
+        } else if (is_alpha(ch)) {
+            let start_col = col
+            let id_chars = [ch]
+            i = i + 1
+            col = col + 1
+            while (i < n && is_alphanumeric(source[i])) {
+                push(id_chars, source[i])
+                i = i + 1
+                col = col + 1
+            }
+            let word = join(id_chars, "")
+            if (has(keywords, word)) {
+                let kw_kind = keywords[word]
+                let val = null
+                if (kw_kind == "TRUE") { val = true }
+                else if (kw_kind == "FALSE") { val = false }
+                push(tokens, make_token(kw_kind, word, line, start_col, val))
+            } else {
+                push(tokens, make_token("IDENT", word, line, start_col, word))
+            }
+        } else {
+            let start_col = col
+            let next_ch = ""
+            if (i + 1 < n) { next_ch = source[i + 1] }
+            let next2_ch = ""
+            if (i + 2 < n) { next2_ch = source[i + 2] }
+
+            if (ch == "." && next_ch == "." && next2_ch == ".") {
+                push(tokens, make_token("ELLIPSIS", "...", line, start_col, null))
+                i = i + 3
+                col = col + 3
+            } else {
+                let op2 = ch + next_ch
+                let kind2 = null
+                if (op2 == "==") { kind2 = "EQ_EQ" }
+                else if (op2 == "!=") { kind2 = "BANG_EQ" }
+                else if (op2 == "<=") { kind2 = "LT_EQ" }
+                else if (op2 == ">=") { kind2 = "GT_EQ" }
+                else if (op2 == "+=") { kind2 = "PLUS_EQ" }
+                else if (op2 == "-=") { kind2 = "MINUS_EQ" }
+                else if (op2 == "*=") { kind2 = "STAR_EQ" }
+                else if (op2 == "/=") { kind2 = "SLASH_EQ" }
+                else if (op2 == "&&") { kind2 = "AMP_AMP" }
+                else if (op2 == "||") { kind2 = "PIPE_PIPE" }
+                else if (op2 == "??") { kind2 = "QQ" }
+                else if (op2 == "?.") { kind2 = "Q_DOT" }
+                else if (op2 == "->") { kind2 = "ARROW" }
+                else if (op2 == "=>") { kind2 = "FAT_ARROW" }
+                else if (op2 == "..") { kind2 = "DOT_DOT" }
+
+                if (kind2 != null) {
+                    push(tokens, make_token(kind2, op2, line, start_col, null))
+                    i = i + 2
+                    col = col + 2
+                } else {
+                    let kind1 = null
+                    if (ch == "(") { kind1 = "LPAREN" }
+                    else if (ch == ")") { kind1 = "RPAREN" }
+                    else if (ch == "[") { kind1 = "LBRACKET" }
+                    else if (ch == "]") { kind1 = "RBRACKET" }
+                    else if (ch == "{") { kind1 = "LBRACE" }
+                    else if (ch == "}") { kind1 = "RBRACE" }
+                    else if (ch == ",") { kind1 = "COMMA" }
+                    else if (ch == ":") { kind1 = "COLON" }
+                    else if (ch == ";") { kind1 = "SEMICOLON" }
+                    else if (ch == ".") { kind1 = "DOT" }
+                    else if (ch == "=") { kind1 = "EQUAL" }
+                    else if (ch == "+") { kind1 = "PLUS" }
+                    else if (ch == "-") { kind1 = "MINUS" }
+                    else if (ch == "*") { kind1 = "STAR" }
+                    else if (ch == "/") { kind1 = "SLASH" }
+                    else if (ch == "%") { kind1 = "PERCENT" }
+                    else if (ch == "!") { kind1 = "BANG" }
+                    else if (ch == "<") { kind1 = "LT" }
+                    else if (ch == ">") { kind1 = "GT" }
+                    else if (ch == "|") { kind1 = "PIPE" }
+                    else if (ch == "?") { kind1 = "QUESTION" }
+
+                    if (kind1 != null) {
+                        push(tokens, make_token(kind1, ch, line, start_col, null))
+                        i = i + 1
+                        col = col + 1
+                    } else {
+                        diag.diag_error(diag_engine, filename, line, start_col, "Unexpected character: '" + ch + "'.")
+                        i = i + 1
+                        col = col + 1
+                    }
+                }
+            }
+        }
+    }
+
+    push(tokens, make_token("EOF", "", line, col, null))
+    return tokens
+}

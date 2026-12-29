@@ -1,0 +1,70 @@
+// MUZ 0.4.0 Example: Gradual typing, optionals, structs, enums, and interfaces.
+import "std/types" as ty
+
+interface Shape {
+    fn area(self) -> float
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+
+// Explicit interface conformance
+struct Circle : Shape {
+    radius: float = 1.0
+    color: Color = Color.Blue
+
+    fn area(self) -> float {
+        return 3.14159 * self.radius * self.radius
+    }
+}
+
+// Structural interface conformance (no `: Shape` required)
+struct Rect {
+    width: float = 1.0
+    height: float = 1.0
+
+    fn area(self) -> float {
+        return self.width * self.height
+    }
+}
+
+fn describe_shape(shape: Shape) -> string {
+    return ty.type_of(shape) + " area=" + to_str(shape.area())
+}
+
+fn inspect_unknown(value: unknown) -> string {
+    if (value is int) {
+        let n: int = value
+        return "int:" + to_str(n * 2)
+    }
+    if (value is string) {
+        return "string:" + (value as string)
+    }
+    return "other:" + ty.type_of(value)
+}
+
+fn greet_optional(name: string?) -> string {
+    let resolved: string = name ?? "world"
+    return "hello, " + resolved
+}
+
+let c = Circle { radius: 2.0, color: Color.Green }
+let r = Rect { width: 3.0, height: 5.0 }
+
+say(describe_shape(c))
+say(describe_shape(r))
+say("c is Shape: " + to_str(c is Shape))
+say("r is Shape: " + to_str(r is Shape))
+say("circle fields: " + to_str(ty.struct_fields(c)))
+say("enum variant: " + ty.enum_name(c.color) + "." + ty.enum_variant(c.color))
+
+say(inspect_unknown(21))
+say(inspect_unknown("muz"))
+say(inspect_unknown(true))
+
+let maybe_name: string? = null
+say(greet_optional(maybe_name))
+say(greet_optional("Ada"))

@@ -1,0 +1,48 @@
+// MUZ 0.4.0 Example: Cooperative single-threaded async/await and Task scheduling.
+// Note: Tasks run cooperatively on a single thread (FIFO queue), not in parallel OS threads.
+import "std/task" as task
+
+let log = []
+
+async fn fetch_step(name: string, value: int) -> int {
+    push(log, "start:" + name)
+    return value * 10
+}
+
+async fn pipeline() -> int {
+    let t1 = fetch_step("A", 2)
+    let t2 = fetch_step("B", 3)
+    let a = await t1
+    let b = await t2
+    push(log, "done")
+    return a + b
+}
+
+async fn failing_task() -> int {
+    throw "upstream timeout"
+}
+
+async fn safe_pipeline() -> string {
+    try {
+        let _ = await failing_task()
+        return "unreachable"
+    } catch (err) {
+        return "recovered: " + err
+    }
+}
+
+say("pipeline total: " + to_str(await pipeline()))
+say("order: " + to_str(log))
+say(await safe_pipeline())
+
+let results = task.await_all([fetch_step("X", 4), fetch_step("Y", 5)])
+say("await_all: " + to_str(results))
+
+let pending = fetch_step("Z", 9)
+task.cancel(pending)
+say("cancelled state: " + task.state(pending) + ", done=" + to_str(task.is_done(pending)))
+try {
+    let _ = await pending
+} catch (err) {
+    say("cancel error: " + err)
+}
