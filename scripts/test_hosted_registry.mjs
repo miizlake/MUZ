@@ -1,5 +1,4 @@
 
-#!/usr/bin/env node
 // MUZ 0.9.4 — Standalone Hosted Package Registry HTTP Integration & Security Tests
 
 import assert from 'node:assert/strict';
