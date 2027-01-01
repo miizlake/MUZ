@@ -711,6 +711,9 @@ bool createSafeTempDirectory(const std::string& prefix, std::string& outDir, std
     auto now = std::chrono::steady_clock::now().time_since_epoch().count();
 #if defined(_WIN32)
     unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+#elif defined(__wasi__)
+    // WASI does not provide a process ID.
+    constexpr unsigned long pid = 0;
 #else
     unsigned long pid = static_cast<unsigned long>(::getpid());
 #endif
