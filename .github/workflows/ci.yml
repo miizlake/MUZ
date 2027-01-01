@@ -156,7 +156,9 @@ jobs:
             wine64
 
       - name: Cross-compile standalone Windows binaries
-        run: ARCH=x86_64 BUILD_DIR=build-windows-x86_64 ./scripts/build_windows_mingw.sh
+        run: |
+          chmod +x scripts/build_windows_mingw.sh
+          ARCH=x86_64 BUILD_DIR=build-windows-x86_64 bash scripts/build_windows_mingw.sh
 
       - name: Inspect PE exports & DLL imports
         run: |
