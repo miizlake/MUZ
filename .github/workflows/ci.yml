@@ -189,7 +189,6 @@ jobs:
           export WINEPATH='C:\node'
 
           "$WINE_BIN" build-windows-x86_64/muz.exe --version
-
           "$WINE_BIN" build-windows-x86_64/muz.exe run examples/hello.muz
 
           x86_64-w64-mingw32-gcc \
@@ -202,7 +201,6 @@ jobs:
           "$WINE_BIN" build-windows-x86_64/embed_c.exe
 
           export MUZ_FFI_PLUGIN_PATH='build-windows-x86_64/examples/phase9/ffi_plugin.dll'
-
           "$WINE_BIN" build-windows-x86_64/muz_tests.exe
 
   windows-arm64:
@@ -232,7 +230,9 @@ jobs:
       - name: Cross-compile ARM64
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: ./scripts/build_android_arm64.sh
+        run: |
+          chmod +x scripts/build_android_arm64.sh
+          bash scripts/build_android_arm64.sh
 
   wasm-emscripten:
     name: Full C++20 Compiler/VM (Emscripten, experimental)
@@ -246,10 +246,10 @@ jobs:
           version: latest
 
       - name: Build with Emscripten
-        run: ./scripts/build_wasm_emscripten.sh
+        run: bash scripts/build_wasm_emscripten.sh
 
       - name: Smoke test Emscripten binary
-        run: node -e "const fs=require('fs'); console.log('Artifacts:', fs.readdirSync('build-wasm-emscripten').filter(f => f.startsWith('muz')))"
+        run: node -e "const fs=require('fs'); console.log('Artifacts:', fs.readdirSync('build-wasm-emscripten').filter(f => f.startsWith('muz'))) "
 
   wasm-wasi:
     name: Full C++20 Compiler/VM (WASI SDK, experimental)
@@ -267,4 +267,4 @@ jobs:
       - name: Build with WASI SDK
         env:
           WASI_SDK_PATH: /tmp/wasi-sdk
-        run: ./scripts/build_wasm_wasi.sh
+        run: bash scripts/build_wasm_wasi.sh
