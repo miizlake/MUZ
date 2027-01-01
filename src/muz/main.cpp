@@ -1337,9 +1337,26 @@ int main(int argc, char** argv) {
                     }
                     return insp.ok ? 0 : 1;
                 }
-                if (sub == "build") {
-                    const char* buildCmd = (format == "json") ? "make -s -j4 native >/dev/null 2>&1" : "make -j4 native";
+                                if (sub == "build") {
+#if defined(__wasi__)
+                    const std::string error =
+                        "Error: 'muz native build' is unavailable on WASI.";
+
+                    if (format == "json") {
+                        std::cout << "{\"ok\":false,\"error\":\""
+                                  << jsonEscape(error) << "\"}\n";
+                    } else {
+                        std::cerr << error << "\n";
+                    }
+                    return 1;
+#else
+                    const char* buildCmd =
+                        (format == "json")
+                            ? "make -s -j4 native >/dev/null 2>&1"
+                            : "make -j4 native";
+
                     int rc = std::system(buildCmd);
+
                     if (rc != 0) {
                         if (format == "json") {
                             std::cout << "{\"ok\":false,\"error\":\"Failed to build native libraries via 'make -j4 native'.\"}\n";
@@ -1348,12 +1365,16 @@ int main(int argc, char** argv) {
                         }
                         return 1;
                     }
+
                     if (format == "json") {
-                        std::cout << "{\"ok\":true,\"sharedLibrary\":\"" << jsonEscape(defaultShared)
-                                  << "\",\"staticLibrary\":\"" << jsonEscape(defaultStatic) << "\"}\n";
+                        std::cout << "{\"ok\":true,\"sharedLibrary\":\""
+                                  << jsonEscape(defaultShared)
+                                  << "\",\"staticLibrary\":\""
+                                  << jsonEscape(defaultStatic) << "\"}\n";
                     }
                     return 0;
-                }
+#endif
+                                }
                 std::cerr << "Error: Unknown 'muz native' subcommand '" << sub << "'. Expected info, build, or inspect.\n";
                 return 1;
             }
