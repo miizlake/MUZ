@@ -146,14 +146,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install MinGW-w64 & Wine64
+      - name: Install MinGW-w64, Wine64 & Windows Node.js
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             g++-mingw-w64-x86-64-posix \
             gcc-mingw-w64-x86-64-posix \
             binutils-mingw-w64-x86-64 \
-            wine64
+            wine64 \
+            unzip
+
+          export WINEPREFIX="$HOME/.wine"
+          mkdir -p "$WINEPREFIX/drive_c/node"
+
+          curl -fSL \
+            https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip \
+            -o /tmp/node-win.zip
+
+          unzip -q /tmp/node-win.zip -d /tmp/node-win
+
+          cp -a /tmp/node-win/node-v22.14.0-win-x64/. \
+            "$WINEPREFIX/drive_c/node/"
+
+          echo "Windows Node.js installed for Wine."
 
       - name: Cross-compile standalone Windows binaries
         run: |
@@ -168,11 +183,27 @@ jobs:
       - name: Execute muz.exe, muz_tests.exe & C embedding test under Wine64
         run: |
           WINE_BIN="$(command -v wine64 || echo /usr/lib/wine/wine64)"
-          WINEARCH=win64 WINEDEBUG=-all "$WINE_BIN" build-windows-x86_64/muz.exe --version
-          WINEARCH=win64 WINEDEBUG=-all "$WINE_BIN" build-windows-x86_64/muz.exe run examples/hello.muz
-          x86_64-w64-mingw32-gcc -O2 -Iinclude examples/phase9/embed_c.c -Lbuild-windows-x86_64 -lmuz -o build-windows-x86_64/embed_c.exe
-          WINEARCH=win64 WINEDEBUG=-all "$WINE_BIN" build-windows-x86_64/embed_c.exe
-          WINEARCH=win64 WINEDEBUG=-all MUZ_FFI_PLUGIN_PATH='build-windows-x86_64/examples/phase9/ffi_plugin.dll' "$WINE_BIN" build-windows-x86_64/muz_tests.exe
+          export WINEARCH=win64
+          export WINEPREFIX="$HOME/.wine"
+          export WINEDEBUG=-all
+          export WINEPATH='C:\node'
+
+          "$WINE_BIN" build-windows-x86_64/muz.exe --version
+
+          "$WINE_BIN" build-windows-x86_64/muz.exe run examples/hello.muz
+
+          x86_64-w64-mingw32-gcc \
+            -O2 -Iinclude \
+            examples/phase9/embed_c.c \
+            -Lbuild-windows-x86_64 \
+            -lmuz \
+            -o build-windows-x86_64/embed_c.exe
+
+          "$WINE_BIN" build-windows-x86_64/embed_c.exe
+
+          export MUZ_FFI_PLUGIN_PATH='build-windows-x86_64/examples/phase9/ffi_plugin.dll'
+
+          "$WINE_BIN" build-windows-x86_64/muz_tests.exe
 
   windows-arm64:
     name: Windows ARM64 (MSVC cross-compile)
