@@ -252,19 +252,39 @@ jobs:
         run: node -e "const fs=require('fs'); console.log('Artifacts:', fs.readdirSync('build-wasm-emscripten').filter(f => f.startsWith('muz'))) "
 
   wasm-wasi:
-    name: Full C++20 Compiler/VM (WASI SDK, experimental)
+    name: Full C++20 Compiler/VM (WASI SDK 35, experimental)
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download WASI SDK
+      - name: Download and verify WASI SDK 35
         run: |
-          curl -sSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz -o /tmp/wasi-sdk.tar.gz
+          curl -fSL \
+            https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz \
+            -o /tmp/wasi-sdk.tar.gz
+
+          echo "92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72  /tmp/wasi-sdk.tar.gz" \
+            | sha256sum --check
+
           mkdir -p /tmp/wasi-sdk
-          tar -xzf /tmp/wasi-sdk.tar.gz -C /tmp/wasi-sdk --strip-components=1
+          tar -xzf /tmp/wasi-sdk.tar.gz \
+            -C /tmp/wasi-sdk \
+            --strip-components=1
+
+          # Compatibility alias for the existing build script.
+          test -f /tmp/wasi-sdk/share/cmake/wasi-sdk-p1.cmake
+          ln -s wasi-sdk-p1.cmake \
+            /tmp/wasi-sdk/share/cmake/wasi-sdk.cmake
+
+          /tmp/wasi-sdk/bin/clang++ --version
 
       - name: Build with WASI SDK
         env:
           WASI_SDK_PATH: /tmp/wasi-sdk
-        run: bash scripts/build_wasm_wasi.sh
+          CFLAGS: "-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false"
+          CXXFLAGS: "-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false"
+          LDFLAGS: "-fwasm-exceptions -lunwind"
+        run: |
+          chmod +x scripts/build_wasm_wasi.sh
+          bash scripts/build_wasm_wasi.sh
